@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from xaucopilot.db.repo import connect, get_meta, init_db, set_meta
+from xaucopilot.memory.trader_memory import memory_context
 from xaucopilot.tpie.behavior_warn import evaluate_behavior, load_trader_profile
 from xaucopilot.tpie.data import load_market
 from xaucopilot.tpie.location_m15 import evaluate_m15
@@ -35,6 +36,10 @@ def build_snapshot(has_open_position: bool = False) -> dict[str, Any]:
         pnl = _meta_float(conn, "session_pnl_pct")
         big = (get_meta(conn, "big_win_flag") or "0") in ("1", "true", "True", "yes")
         behavior = evaluate_behavior(session_pnl_pct=pnl, big_win_flag=big, profile=load_trader_profile())
+        mem = memory_context(session_pnl_pct=pnl, big_win_flag=big)
+        if mem.get("force_protect_wait"):
+            behavior["force_protect_wait"] = True
+        behavior["alerts"] = list(behavior.get("alerts") or []) + list(mem.get("warnings") or [])
         decision = decide(h4, h1, m15, behavior, has_open_position=has_open_position)
 
         price = None
@@ -53,6 +58,7 @@ def build_snapshot(has_open_position: bool = False) -> dict[str, Any]:
             "h1": h1,
             "m15": m15,
             "behavior": behavior,
+            "memory": mem,
             "decision": decision,
             "recommendation": decision["action"],
             "state": decision["state"],

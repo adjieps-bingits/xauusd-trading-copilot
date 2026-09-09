@@ -1,8 +1,9 @@
-"""Streamlit Market Radar — TPIE decision support (no BUY bot)."""
+"""Streamlit Copilot — Radar + Trader Memory + Journal (Phase 2–3)."""
 
 from __future__ import annotations
 
 import sys
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -11,13 +12,15 @@ sys.path.insert(0, str(ROOT / "src"))
 import streamlit as st
 
 from xaucopilot.db.repo import connect, get_meta, init_db, set_meta
+from xaucopilot.journal.store import insert_journal, list_journal, violation_stats
+from xaucopilot.memory.trader_memory import memory_context, save_profile
+from xaucopilot.tpie.behavior_warn import load_trader_profile
 from xaucopilot.tpie.engine import build_snapshot, morning_brief
 
 
-def main() -> None:
-    st.set_page_config(page_title="XAUUSD Copilot Radar", layout="wide")
-    st.title("XAUUSD Market Radar")
-    st.caption("TPIE decision-support — Permission ≠ entry. No auto BUY. Signal Lab not in Phase 2.")
+def page_radar() -> None:
+    st.header("Market Radar")
+    st.caption("TPIE decision-support — Permission ≠ entry. No auto BUY. Signal Lab = Phase 4.")
 
     init_db()
     with connect() as conn:
@@ -37,7 +40,7 @@ def main() -> None:
             set_meta(conn, "session_pnl_pct", str(session_pnl))
             set_meta(conn, "big_win_flag", "1" if big_win else "0")
             conn.commit()
-        st.success("Saved to meta")
+        st.success("Saved")
 
     if st.button("Refresh snapshot", type="primary") or "snap" not in st.session_state:
         with connect() as conn:
@@ -48,7 +51,7 @@ def main() -> None:
 
     snap = st.session_state.get("snap")
     if not snap:
-        st.warning("No snapshot — run collector first so bars exist.")
+        st.warning("No snapshot — run collector first.")
         return
 
     st.subheader(f"{snap.get('symbol')} @ {snap.get('price')}")
@@ -59,23 +62,138 @@ def main() -> None:
     c4.metric("STATE", snap["decision"].get("state"))
 
     st.info(snap["decision"].get("action"))
-
     if snap["decision"].get("blocks_add"):
         st.error("ADD BLOCKED — do not increase risk.")
     else:
-        st.success("ADD allowed only if your manual M5 checklist also passes.")
+        st.success("ADD only if manual M5 checklist also passes.")
 
-    st.markdown("### Reasons")
+    st.markdown("### Reasons / Memory")
     st.write(f"- H4: {snap['h4'].get('reason')}")
     st.write(f"- H1: {snap['h1'].get('reason')}")
     st.write(f"- M15: {snap['m15'].get('reason')}")
     for a in snap.get("behavior", {}).get("alerts") or []:
-        st.write(f"- BEHAVIOR: {a}")
+        st.write(f"- {a}")
 
-    with st.expander("Session / Morning brief"):
+    with st.expander("Session brief"):
         st.code(morning_brief(snap))
-
     st.caption(f"ts={snap.get('ts_utc')}")
+
+
+def page_memory() -> None:
+    st.header("Trader Memory")
+    st.caption("Personal profile + journal violation stats — prevents Jan-29 version of you.")
+
+    profile = load_trader_profile()
+    with connect() as conn:
+        pnl = get_meta(conn, "session_pnl_pct")
+        big = (get_meta(conn, "big_win_flag") or "0") in ("1", "true", "True")
+    mem = memory_context(float(pnl) if pnl else None, big)
+
+    st.subheader("Active warnings")
+    for w in mem["warnings"]:
+        st.warning(w)
+
+    st.subheader("Profile")
+    style = st.text_input("style", profile.get("style", ""))
+    fav = st.text_input("favorite_tf", profile.get("favorite_tf", ""))
+    strength = st.text_area("strength (one per line)", "\n".join(profile.get("strength") or []))
+    weakness = st.text_area("weakness (one per line)", "\n".join(profile.get("weakness") or []))
+    notes = st.text_area("notes", profile.get("notes") or "")
+    if st.button("Save profile"):
+        save_profile(
+            {
+                "style": style,
+                "favorite_tf": fav,
+                "instrument": profile.get("instrument", "XAUUSD"),
+                "strength": [x.strip() for x in strength.splitlines() if x.strip()],
+                "weakness": [x.strip() for x in weakness.splitlines() if x.strip()],
+                "notes": notes,
+            }
+        )
+        st.success("Profile saved")
+
+    st.subheader("Journal violation stats")
+    st.json(violation_stats())
+
+
+def page_journal() -> None:
+    st.header("Trade Journal")
+    st.caption("Log trades + violations. Feeds decision_history for human-error dataset.")
+
+    snap = st.session_state.get("snap")
+    with st.form("journal_form"):
+        trade_date = st.date_input("trade_date", value=date.today())
+        balance = st.number_input("balance", value=100.0, step=10.0)
+        mode = st.selectbox("mode", ["scalp", "intraday", "swing"])
+        side = st.selectbox("side", ["BUY", "SELL", "FLAT"])
+        h4 = st.text_input("H4", snap["h4"]["thesis"] if snap else "")
+        h1 = st.text_input("H1", snap["h1"]["warning"] if snap else "")
+        m15 = st.text_input("M15", snap["m15"]["location"] if snap else "")
+        state = st.text_input("your state", snap["state"] if snap else "WAIT")
+        copilot_state = st.text_input("copilot state", snap["state"] if snap else "")
+        entry = st.number_input("entry", value=0.0, format="%.2f")
+        sl = st.number_input("SL", value=0.0, format="%.2f")
+        tp = st.number_input("TP (optional)", value=0.0, format="%.2f")
+        risk_usd = st.number_input("risk_usd", value=1.0, step=0.5)
+        result_r = st.number_input("result R", value=0.0, step=0.1)
+        setup = st.text_input("setup note", "")
+        notes = st.text_area("notes", "")
+        st.markdown("**Violations**")
+        v_sl = st.checkbox("removed / no SL")
+        v_add = st.checkbox("ADD without permission")
+        v_rev = st.checkbox("revenge")
+        v_fomo = st.checkbox("FOMO / chase")
+        v_bore = st.checkbox("boredom entry")
+        submitted = st.form_submit_button("Save journal entry")
+
+    if submitted:
+        jid = insert_journal(
+            {
+                "trade_date": str(trade_date),
+                "balance": balance,
+                "h4": h4,
+                "h1": h1,
+                "m15": m15,
+                "setup": setup,
+                "side": side,
+                "mode": mode,
+                "entry": entry or None,
+                "sl": sl or None,
+                "tp": tp or None,
+                "risk_usd": risk_usd,
+                "state": state,
+                "copilot_state": copilot_state,
+                "copilot_action": snap["decision"]["action"] if snap else None,
+                "user_action": side,
+                "result_r": result_r,
+                "violate_sl": v_sl,
+                "violate_add": v_add,
+                "violate_revenge": v_rev,
+                "violate_fomo": v_fomo,
+                "boredom_entry": v_bore,
+                "notes": notes,
+            }
+        )
+        st.success(f"Saved journal id={jid}")
+
+    st.subheader("Recent entries")
+    rows = list_journal(30)
+    if rows:
+        st.dataframe(rows, use_container_width=True)
+    else:
+        st.info("No journal rows yet.")
+
+
+def main() -> None:
+    st.set_page_config(page_title="XAUUSD Copilot", layout="wide")
+    st.title("XAUUSD Trading Copilot")
+    page = st.sidebar.radio("Page", ["Radar", "Trader Memory", "Journal"])
+    if page == "Radar":
+        page_radar()
+    elif page == "Trader Memory":
+        page_memory()
+    else:
+        page_journal()
 
 
 if __name__ == "__main__":

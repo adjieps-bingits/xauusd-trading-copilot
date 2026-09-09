@@ -10,5 +10,5 @@
   "strength": [
     "catch_big_momentum"
   ],
-  "notes": "Seed for Phase 3 Trader Memory. Not used in Phase 0.5/1."
+  "notes": "Phase 3 Trader Memory — Jan-29 patch: after big win default PROTECT→WAIT."
 }

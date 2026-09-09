@@ -30,17 +30,13 @@ Append-only. Do not delete historical runs.
 | Trade Management Engine SOP | `DRAFT LOCK` — ADD/HOLD/PROTECT/EXIT (human process) |
 | Position management research | `NULL` — (`20260909_084054`); **A > D > C > B**; insight: hold-H4 > mech protect |
 | **TPIE Trading Playbook v1** | **FINAL OPS (SPV approved)** — `docs/TPIE_TRADING_PLAYBOOK_v1.md` |
-| **XAUUSD Copilot v1** | **Phase 2 TPIE Radar** — snapshot + Streamlit; Signal Lab still locked |
+| **XAUUSD Copilot v1** | **Phase 3 Memory+Journal** — design v2 Signal Lab locked, not coded |
 
 Machine stamp: `python scripts/stamp_preharden_status.py`
 
 ## Active stance (2026-09-09)
 
-### Research closed
-Prediction · TDF expectancy · PM fishing
-
-### Live
-- Playbook FINAL OPS
-- **Copilot Phase 2:** TPIE brain + WARNING ENGINE + Market Radar (`scripts/copilot_snapshot.py`, `scripts/copilot_dashboard.py`)
-- Killer: Daily/session brief text in Radar
-- Phase 4 Signal Lab still forbidden until SPV unlocks
+### Live Copilot
+- Phase 0.5–2 feed + TPIE Radar DONE  
+- **Phase 3:** Trader Memory + Journal + decision_history  
+- **Phase 4:** Decision Engine v2 DESIGN only (`docs/XAUUSD_COPILOT_DECISION_ENGINE_v2_DESIGN.md`) — Setup Score, not fake win%

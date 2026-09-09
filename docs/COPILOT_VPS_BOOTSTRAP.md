@@ -178,12 +178,27 @@ Radar menampilkan: H4 thesis · H1 warning · M15 location · STATE · ADD block
 
 ---
 
+## PHASE 3 — Trader Memory + Journal
+
+```bat
+cd %USERPROFILE%\Desktop\xauusd-trading-copilot
+git pull
+conda activate xauusd
+set PYTHONPATH=src
+python scripts\copilot_dashboard.py
+```
+
+Sidebar pages: **Radar** | **Trader Memory** | **Journal**
+
+Design for Signal Lab (not coded yet): `docs/XAUUSD_COPILOT_DECISION_ENGINE_v2_DESIGN.md`
+
+---
+
 ## Jangan dulu
 
-- RSI / MACD / Signal Lab  
-- Auto buy/sell  
+- RSI / MACD soup / Phase 4 Signal Lab sampai Memory dipakai  
+- Auto buy/sell
 
-Itu Phase 4.
 
 ---
 
