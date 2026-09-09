@@ -225,8 +225,13 @@ def main() -> None:
     if st.sidebar.button("Logout"):
         st.session_state.pop("authed", None)
         st.rerun()
-    page = st.sidebar.radio("Page", ["Radar", "Trader Memory", "Journal"])
-    if page == "Radar":
+    page = st.sidebar.radio(
+        "Page",
+        ["Kartu Aksi Live", "Radar", "Trader Memory", "Journal"],
+    )
+    if page == "Kartu Aksi Live":
+        page_action_card()
+    elif page == "Radar":
         page_radar()
     elif page == "Trader Memory":
         page_memory()

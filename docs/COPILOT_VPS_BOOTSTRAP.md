@@ -202,7 +202,25 @@ python scripts\copilot_dashboard.py
 
 Buka: `http://IP_PUBLIC_VPS:8501`
 
-Design for Signal Lab (not coded yet): `docs/XAUUSD_COPILOT_DECISION_ENGINE_v2_DESIGN.md`
+### Realtime BUY/SELL/WAIT (v3)
+
+**2 jendela CMD di VPS:**
+
+```bat
+REM Jendela A — data MT5 + decision tiap 60s (cetak kartu Indonesia)
+conda activate xauusd
+set PYTHONPATH=src
+python scripts\copilot_live_loop.py --interval 60
+
+REM Jendela B — UI public
+set COPILOT_UI_PASSWORD=...
+python scripts\copilot_dashboard.py
+```
+
+Di UI: halaman **Kartu Aksi Live** (Bahasa Indonesia).  
+Spec: `docs/XAUUSD_COPILOT_DECISION_ENGINE_v3_SPEC.md`
+
+Design Signal Lab indikator: `docs/XAUUSD_COPILOT_DECISION_ENGINE_v2_DESIGN.md`
 
 ---
 
