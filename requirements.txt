@@ -1,0 +1,16 @@
+pandas>=2.1.0
+numpy>=1.26.0
+scikit-learn>=1.4.0
+xgboost>=2.0.0
+pyyaml>=6.0
+pyarrow>=14.0.0
+scipy>=1.11.0
+requests>=2.31.0
+joblib>=1.3.0
+# Optional only (home PC with MT5 terminal):
+# MetaTrader5>=5.0.45
+# Planetary backends:
+# - pysweph: needs Python 3.11–3.13 wheel OR Visual C++ Build Tools
+# - skyfield: works on Python 3.14 (conda env xauusd) — preferred fallback
+skyfield>=1.49
+# pysweph>=2.10.3.3

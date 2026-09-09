@@ -1,0 +1,196 @@
+project:
+  name: XAUUSD Time-Price Intelligence Engine
+  symbol: XAUUSD
+  timeframe: M15
+  timezone: UTC
+data_source:
+  history: csv
+  realtime: none
+  symbol_candidates:
+  - XAUUSD
+  - GOLD
+  - XAUUSDm
+  mt5_timezone_hint: broker
+splits:
+  train_end: '2023-12-31'
+  valid_end: '2025-12-31'
+  test_end: today
+  allow_ratio_fallback: false
+label:
+  semantics_locked: true
+  semantics_version: first_hit_v1
+  horizon_bars: 16
+  atr_period: 14
+  atr_multiple: 1.0
+  approach_bars: 12
+  approach_min_atr: 0.5
+  label_flat_approach: false
+  mode: first_touch
+  neither_hit: exclude
+  dual_hit_same_bar: exclude
+  selected_by: label_grid_valid_only
+  cell_id: H4h_ATR1
+
+# Triple-barrier: use barrier_v2 for execution-aligned research (next-open entry).
+# barrier_v1 kept for legacy comparison (barriers from signal close).
+barrier:
+  enabled: true
+  semantics_version: barrier_v2
+  entry: next_open
+  manage_from: bar_after_entry
+  sl_atr: 1.0
+  tp_atr: 2.0
+  max_hold_bars: 16
+  side_mode: trend
+  compute_both: true
+  same_bar: sl_first
+  neither: exclude
+
+price_features:
+  ema_periods:
+  - 20
+  - 50
+  - 200
+  rsi_period: 14
+  adx_period: 14
+  macd:
+    fast: 12
+    slow: 26
+    signal: 9
+  atr_percentile_window: 96
+fibonacci:
+  swing_lookback: 96
+  levels:
+  - 0.236
+  - 0.382
+  - 0.5
+  - 0.618
+  - 0.786
+time_features:
+  sessions:
+    asia:
+    - 0
+    - 7
+    london:
+    - 7
+    - 12
+    newyork:
+    - 12
+    - 21
+    overlap_london_ny:
+    - 12
+    - 16
+cycle:
+  lags:
+  - 4
+  - 8
+  - 16
+  - 24
+  - 48
+  - 96
+gann:
+  square_step: 45
+  time_cycle_bars:
+  - 16
+  - 48
+  - 96
+  - 192
+astro:
+  planets:
+  - sun
+  - moon
+  - mercury
+  - venus
+  - mars
+  - jupiter
+  - saturn
+  - uranus
+  - neptune
+  - pluto
+  pairs:
+  - - sun
+    - moon
+  - - sun
+    - mars
+  - - sun
+    - jupiter
+  - - moon
+    - mars
+  - - moon
+    - jupiter
+  - - mars
+    - jupiter
+  - - mars
+    - saturn
+  - - jupiter
+    - saturn
+  classic_aspects:
+  - 0
+  - 60
+  - 90
+  - 120
+  - 180
+  orb_grid_deg:
+  - 1
+  - 2
+  - 3
+  - 5
+models:
+  ladder:
+    A:
+    - technical
+    B:
+    - technical
+    - fibonacci
+    C:
+    - technical
+    - fibonacci
+    - cycle
+    D:
+    - technical
+    - fibonacci
+    - cycle
+    - gann
+    E:
+    - technical
+    - fibonacci
+    - cycle
+    - gann
+    - astrology
+  classifier: xgboost
+  probability_thresholds:
+    no_trade: 0.55
+    small: 0.65
+    normal: 0.75
+risk:
+  risk_per_trade_pct: 1.0
+  max_risk_per_trade_pct: 1.0
+backtest:
+  split: test
+  min_probability: 0.75
+  sl_atr: 1.0
+  tp_atr: 1.5
+  max_hold_bars: 16
+  spread_price: 0.3
+  one_position: true
+  cooldown_bars: 0
+  side_mode: fade
+  session_mode: any
+  max_fib_dist_atr: null
+  starting_equity: 10000.0
+  risk_per_trade_pct: 1.0
+gates:
+  min_profit_factor_oos: 1.15
+  max_drawdown_pct: 25.0
+  require_shuffle_beat_random: true
+realtime:
+  poll_seconds: 30
+  lookback_bars: 500
+  families:
+  - technical
+  - fibonacci
+  - cycle
+  - gann
+  model_path: models/best_model.joblib
+  feature_list_path: models/best_features.json
+  log_dir: logs

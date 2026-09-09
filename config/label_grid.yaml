@@ -1,0 +1,31 @@
+# Label grid — locked BEFORE looking at results
+# Evaluate every cell on VALID only with Model A (technical = control).
+# TEST must stay locked. Winner is a label config, not a trading claim.
+
+version: label_grid_v1
+created_utc: "2026-09-07"
+
+selection:
+  control_families: [technical]
+  metric: valid_auc
+  use_test: false
+  auc_tie_epsilon: 0.005
+  # If AUC within epsilon, prefer more labeled VALID samples
+  tie_break: more_valid_labeled
+  constraints:
+    min_valid_labeled: 5000
+    min_positive_rate: 0.20
+    max_positive_rate: 0.80
+    max_exclude_frac: 0.70
+
+# M15: 1h=4, 2h=8, 4h=16, 8h=32 bars
+cells:
+  - { horizon_hours: 1, horizon_bars: 4,  atr_multiple: 1.0 }
+  - { horizon_hours: 1, horizon_bars: 4,  atr_multiple: 1.5 }
+  - { horizon_hours: 2, horizon_bars: 8,  atr_multiple: 1.0 }
+  - { horizon_hours: 2, horizon_bars: 8,  atr_multiple: 1.5 }
+  - { horizon_hours: 4, horizon_bars: 16, atr_multiple: 1.0 }
+  - { horizon_hours: 4, horizon_bars: 16, atr_multiple: 1.5 }
+  - { horizon_hours: 4, horizon_bars: 16, atr_multiple: 2.0 }
+  - { horizon_hours: 8, horizon_bars: 32, atr_multiple: 1.5 }
+  - { horizon_hours: 8, horizon_bars: 32, atr_multiple: 2.0 }

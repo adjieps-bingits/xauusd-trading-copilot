@@ -1,0 +1,60 @@
+# Expectancy map — pre-registered strata (VALID only). No ML. TEST sealed.
+
+version: expectancy_map_v1
+created_utc: "2026-09-07"
+
+selection:
+  split: valid
+  use_test: false
+  min_n: 200
+  # After spread cost in R-units
+  min_mean_r: 0.0
+  rank_by: mean_r_net
+
+spread_price: 0.30
+sl_atr: 1.0
+tp_atr: 1.5
+
+# Compare both policies without ML
+sides: [fade, trend]
+
+strata:
+  - name: all
+    type: all
+  - name: session_asia
+    type: session
+    col: session_asia
+  - name: session_london
+    type: session
+    col: session_london
+  - name: session_newyork
+    type: session
+    col: session_newyork
+  - name: session_overlap
+    type: session
+    col: session_overlap
+  - name: adx_high
+    type: threshold_ge
+    col: adx
+    value: 25
+  - name: adx_low
+    type: threshold_lt
+    col: adx
+    value: 25
+  - name: atr_pctile_high
+    type: threshold_ge
+    col: atr_pctile
+    value: 0.75
+  - name: atr_pctile_low
+    type: threshold_lt
+    col: atr_pctile
+    value: 0.25
+  - name: hour_london_open
+    type: hour_in
+    hours: [7, 8, 9]
+  - name: hour_ny_open
+    type: hour_in
+    hours: [12, 13, 14]
+  - name: hour_asia
+    type: hour_in
+    hours: [0, 1, 2, 3, 4, 5, 6]

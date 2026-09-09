@@ -1,0 +1,20 @@
+# Policy grid — locked BEFORE results (VALID only, TEST sealed)
+
+version: policy_grid_v1
+created_utc: "2026-09-07"
+
+selection:
+  split: valid
+  use_test: false
+  metric: profit_factor
+  constraints:
+    min_trades: 40
+    max_dd_pct: 25.0
+    min_profit_factor: 1.15
+
+side_mode: fade
+cooldown_bars: 0
+max_fib_dist_atr: null
+
+min_probability: [0.55, 0.60, 0.65, 0.70, 0.75]
+session_mode: [any, overlap]

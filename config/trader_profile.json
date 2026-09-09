@@ -1,0 +1,14 @@
+{
+  "style": "momentum_scalper",
+  "favorite_tf": "M5-M15",
+  "instrument": "XAUUSD",
+  "weakness": [
+    "overconfidence_after_win",
+    "remove_SL",
+    "add_without_confirmation"
+  ],
+  "strength": [
+    "catch_big_momentum"
+  ],
+  "notes": "Seed for Phase 3 Trader Memory. Not used in Phase 0.5/1."
+}

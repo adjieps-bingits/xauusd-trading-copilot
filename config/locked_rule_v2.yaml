@@ -1,0 +1,36 @@
+# LOCKED research rule v2 — CLOSED after TEST FAIL 2026-09-08
+# Do NOT retune. Do NOT mine variants from TEST. Do NOT deploy.
+
+version: locked_rule_v2
+status: TEST_FAIL_DO_NOT_DEPLOY
+supersedes: locked_rule_v1
+selected_policy: LATER_ANY
+wave_scheme: occupancy_c1
+
+rule:
+  name: asia_trend_lowatr_h0306_later_any
+  side_mode: trend
+  session: asia
+  atr_pctile_max: 0.25
+  hours_utc: [3, 4, 5, 6]
+  approach_flat_exclude: true
+  sl_atr: 1.0
+  tp_atr: 2.0
+  max_hold_bars: 16
+  spread_price: 0.10
+  one_position: true
+  cooldown_bars: 0
+  entry: next_bar_open
+  same_bar_sl_tp: sl_first
+  selection_policy: LATER_ANY
+  wave_scheme: occupancy_c1
+
+evidence:
+  valid_proof: 20260908_040109_locked_rule_v2_valid_proof
+  test_oneshot: 20260908_041451_locked_rule_v2_test_oneshot
+  test_result: FAIL
+  test_note: >
+    OOS 2026 eligible expectancy negative; LATER_ANY PF 0.74.
+    Path closed. Do not mine this mask from TEST.
+  barrier_semantics_required: barrier_v2
+  test_status: CONSUMED_FAIL

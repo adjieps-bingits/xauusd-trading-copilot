@@ -1,0 +1,32 @@
+# LOCKED research rule — frozen 2026-09-07 after dual-year PASS @ spread 0.10
+# Do not retune on TEST. One-shot TEST only after VALID rule backtest logged.
+
+version: locked_rule_v1
+status: FROZEN_FOR_VALID_PROOF
+selected_from: asia_dual_year_s0p10
+
+rule:
+  name: asia_trend_lowatr_h0306
+  side_mode: trend          # approach up → LONG; down → SHORT
+  session: asia             # session_asia >= 0.5
+  atr_pctile_max: 0.25
+  hours_utc: [3, 4, 5, 6]
+  approach_flat_exclude: true
+  sl_atr: 1.0
+  tp_atr: 2.0
+  max_hold_bars: 16
+  spread_price: 0.10        # cost ceiling from dual-year study
+  one_position: true
+  cooldown_bars: 0
+  entry: next_bar_open      # signal at t close → fill open[t+1]
+  same_bar_sl_tp: sl_first
+
+evidence:
+  dual_year_experiment: 20260907_153840_asia_dual_year_s0p10
+  locked_bt_valid: 20260907_154141_locked_rule_bt_valid
+  mean_r_net_2024: 0.0627
+  mean_r_net_2025: 0.0795
+  note: >
+    Rule params frozen. barrier_v2 aligns labels with next-open execution;
+    re-baseline VALID expectancy/backtest under V2 before any cooldown/TEST.
+  barrier_semantics_required: barrier_v2
