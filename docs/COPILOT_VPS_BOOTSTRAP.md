@@ -1,22 +1,18 @@
 # Navacloud / VPS — XAUUSD Copilot bootstrap
 
-Repo ini berisi TPIE research archive + **XAUUSD Trading Copilot** (`src/xaucopilot/`).
+GitHub (private): `https://github.com/adjieps99/xauusd-trading-copilot`  
+(Isi: TPIE archive + Copilot Phase 0.5–1)
 
-## Di Navacloud (ada MT5 Exness)
+## Clone di Navacloud (MT5 Exness sudah login)
 
-```bash
-git clone <URL_PRIVATE_REPO>
-cd <repo>
-# atau: conda create / pip install -r requirements.txt + pip install MetaTrader5
-export PYTHONPATH=src   # Linux
-# Windows VPS:
+```bat
+git clone https://github.com/adjieps99/xauusd-trading-copilot.git
+cd xauusd-trading-copilot
+conda activate xauusd
 set PYTHONPATH=src
-
-python scripts/copilot_validate_feed.py
-# target: verdict VALID di docs/DATA_VALIDATION_REPORT.md
-
-python scripts/copilot_collect.py --once
-# lalu loop: python scripts/copilot_collect.py
+pip install MetaTrader5
+python scripts\copilot_validate_feed.py
+python scripts\copilot_collect.py --once
 ```
 
-Jangan mulai Signal Lab sebelum Phase 2 TPIE. Lihat `docs/XAUUSD_COPILOT_v1_ARCHITECTURE.md`.
+Lihat `docs/XAUUSD_COPILOT_v1_ARCHITECTURE.md`. Jangan Signal Lab sebelum Phase 2.
