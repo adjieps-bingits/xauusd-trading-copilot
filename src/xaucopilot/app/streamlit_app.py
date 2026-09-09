@@ -13,10 +13,50 @@ sys.path.insert(0, str(ROOT / "src"))
 import streamlit as st
 
 from xaucopilot.db.repo import connect, get_meta, init_db, set_meta
+from xaucopilot.decision.live import build_live_decision
 from xaucopilot.journal.store import insert_journal, list_journal, violation_stats
 from xaucopilot.memory.trader_memory import memory_context, save_profile
 from xaucopilot.tpie.behavior_warn import load_trader_profile
 from xaucopilot.tpie.engine import build_snapshot, morning_brief
+
+
+def page_action_card() -> None:
+    st.header("Kartu Aksi Live")
+    st.caption(
+        "Rekomendasi analis realtime (Bahasa Indonesia). Bukan robot prediksi. "
+        "Agar data MT5 segar: jalankan `python scripts\\copilot_live_loop.py` di VPS."
+    )
+    has_pos = st.checkbox("Saya sedang open posisi", value=False, key="live_pos")
+    auto = st.checkbox("Auto-refresh tiap ~60 detik", value=False)
+    if st.button("Hitung ulang sekarang", type="primary") or "live_payload" not in st.session_state:
+        try:
+            st.session_state["live_payload"] = build_live_decision(has_open_position=has_pos)
+        except Exception as exc:
+            st.error(f"Gagal hitung: {exc}")
+            st.info("Pastikan collector/live_loop sudah isi tabel bars.")
+            return
+
+    payload = st.session_state.get("live_payload")
+    if not payload:
+        return
+    dec = payload["decision"]
+    st.metric("ACTION", dec.get("label_action_id"), dec.get("action"))
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Skor Setup", f"{dec.get('setup_score')}/100")
+    c2.metric("Bias", dec.get("bias"))
+    c3.metric("Harga", dec.get("price"))
+    if dec.get("blocks_add"):
+        st.error("JANGAN ADD risiko baru sekarang.")
+    st.code(payload["card_id"])
+    with st.expander("Rincian skor"):
+        st.json(dec.get("score_parts"))
+    st.caption(payload.get("ts_wib"))
+    if auto:
+        import time
+
+        time.sleep(60)
+        st.session_state.pop("live_payload", None)
+        st.rerun()
 
 
 def _expected_password() -> str | None:
