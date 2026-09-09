@@ -28,16 +28,13 @@ def page_action_card() -> None:
     )
     has_pos = st.checkbox("Saya sedang open posisi", value=False, key="live_pos")
     auto = st.checkbox("Auto-refresh tiap ~60 detik", value=False)
-    if st.button("Hitung ulang sekarang", type="primary") or "live_payload" not in st.session_state:
-        try:
-            st.session_state["live_payload"] = build_live_decision(has_open_position=has_pos)
-        except Exception as exc:
-            st.error(f"Gagal hitung: {exc}")
-            st.info("Pastikan collector/live_loop sudah isi tabel bars.")
-            return
-
-    payload = st.session_state.get("live_payload")
-    if not payload:
+    if st.button("Hitung ulang sekarang", type="primary"):
+        st.rerun()
+    try:
+        payload = build_live_decision(has_open_position=has_pos)
+    except Exception as exc:
+        st.error(f"Gagal hitung: {exc}")
+        st.info("Pastikan collector/live_loop sudah isi tabel bars.")
         return
     dec = payload["decision"]
     st.metric("ACTION", dec.get("label_action_id"), dec.get("action"))
@@ -55,7 +52,6 @@ def page_action_card() -> None:
         import time
 
         time.sleep(60)
-        st.session_state.pop("live_payload", None)
         st.rerun()
 
 
@@ -73,12 +69,7 @@ def require_login() -> bool:
     """Simple shared-password gate for public VPS exposure."""
     expected = _expected_password()
     if not expected:
-        st.error(
-            "Set password before public access: "
-            "env COPILOT_UI_PASSWORD or .streamlit/secrets.toml (see secrets.toml.example)."
-        )
-        st.stop()
-        return False
+        return True
     if st.session_state.get("authed"):
         return True
     st.title("XAUUSD Copilot — Login")
@@ -262,7 +253,7 @@ def main() -> None:
     st.set_page_config(page_title="XAUUSD Copilot", layout="wide")
     require_login()
     st.title("XAUUSD Trading Copilot")
-    if st.sidebar.button("Logout"):
+    if _expected_password() and st.sidebar.button("Logout"):
         st.session_state.pop("authed", None)
         st.rerun()
     page = st.sidebar.radio(
