@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from datetime import date
 from pathlib import Path
@@ -16,6 +17,39 @@ from xaucopilot.journal.store import insert_journal, list_journal, violation_sta
 from xaucopilot.memory.trader_memory import memory_context, save_profile
 from xaucopilot.tpie.behavior_warn import load_trader_profile
 from xaucopilot.tpie.engine import build_snapshot, morning_brief
+
+
+def _expected_password() -> str | None:
+    env = os.environ.get("COPILOT_UI_PASSWORD", "").strip()
+    if env:
+        return env
+    try:
+        return str(st.secrets.get("password", "")).strip() or None
+    except Exception:
+        return None
+
+
+def require_login() -> bool:
+    """Simple shared-password gate for public VPS exposure."""
+    expected = _expected_password()
+    if not expected:
+        st.error(
+            "Set password before public access: "
+            "env COPILOT_UI_PASSWORD or .streamlit/secrets.toml (see secrets.toml.example)."
+        )
+        st.stop()
+        return False
+    if st.session_state.get("authed"):
+        return True
+    st.title("XAUUSD Copilot — Login")
+    pw = st.text_input("Password", type="password")
+    if st.button("Enter") and pw == expected:
+        st.session_state["authed"] = True
+        st.rerun()
+    elif pw:
+        st.warning("Wrong password")
+    st.stop()
+    return False
 
 
 def page_radar() -> None:
@@ -186,7 +220,11 @@ def page_journal() -> None:
 
 def main() -> None:
     st.set_page_config(page_title="XAUUSD Copilot", layout="wide")
+    require_login()
     st.title("XAUUSD Trading Copilot")
+    if st.sidebar.button("Logout"):
+        st.session_state.pop("authed", None)
+        st.rerun()
     page = st.sidebar.radio("Page", ["Radar", "Trader Memory", "Journal"])
     if page == "Radar":
         page_radar()

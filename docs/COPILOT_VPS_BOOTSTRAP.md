@@ -190,6 +190,18 @@ python scripts\copilot_dashboard.py
 
 Sidebar pages: **Radar** | **Trader Memory** | **Journal**
 
+### Public access (HP / luar VPS)
+
+Lihat `docs/COPILOT_PUBLIC_ACCESS.md` — port **8501** + password.
+
+```bat
+set COPILOT_UI_PASSWORD=password-kuat-lo
+netsh advfirewall firewall add rule name="XAUUSD Copilot 8501" dir=in action=allow protocol=TCP localport=8501
+python scripts\copilot_dashboard.py
+```
+
+Buka: `http://IP_PUBLIC_VPS:8501`
+
 Design for Signal Lab (not coded yet): `docs/XAUUSD_COPILOT_DECISION_ENGINE_v2_DESIGN.md`
 
 ---
