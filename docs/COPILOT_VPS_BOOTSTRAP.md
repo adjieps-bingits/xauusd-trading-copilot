@@ -207,17 +207,23 @@ Buka: `http://IP_PUBLIC_VPS:8501`
 **2 jendela CMD di VPS:**
 
 ```bat
-REM Jendela A — data MT5 + decision tiap 60s (cetak kartu Indonesia)
+REM Jendela A — jantung realtime (verbose trading desk tiap 60s)
 conda activate xauusd
 set PYTHONPATH=src
 python scripts\copilot_live_loop.py --interval 60
 
-REM Jendela B — UI public
-set COPILOT_UI_PASSWORD=...
+REM Jendela B — UI (tanpa password OK)
+set PYTHONPATH=src
 python scripts\copilot_dashboard.py
 ```
 
-Di UI: halaman **Kartu Aksi Live** (Bahasa Indonesia).  
+Di UI:
+- **Kartu Aksi Live** — baca keputusan terakhir dari live loop (auto-refresh ~8s)
+- **Live Feed** — history timestamp / harga / ACTION
+
+CMD A harus cetak block `COPILOT LIVE UPDATE` + heartbeat `COPILOT ALIVE` tiap interval.
+Kalau timestamp diam → MT5 / loop bermasalah (bukan UI).
+
 Spec: `docs/XAUUSD_COPILOT_DECISION_ENGINE_v3_SPEC.md`
 
 Design Signal Lab indikator: `docs/XAUUSD_COPILOT_DECISION_ENGINE_v2_DESIGN.md`

@@ -14,29 +14,62 @@ import streamlit as st
 
 from xaucopilot.db.repo import connect, get_meta, init_db, set_meta
 from xaucopilot.decision.live import build_live_decision
+from xaucopilot.decision.observe import list_live_feed, load_latest_decision
 from xaucopilot.journal.store import insert_journal, list_journal, violation_stats
 from xaucopilot.memory.trader_memory import memory_context, save_profile
 from xaucopilot.tpie.behavior_warn import load_trader_profile
 from xaucopilot.tpie.engine import build_snapshot, morning_brief
 
 
+def _auto_refresh(seconds: int, enabled: bool) -> None:
+    if not enabled:
+        return
+    import time
+
+    time.sleep(max(3, int(seconds)))
+    st.rerun()
+
+
 def page_action_card() -> None:
     st.header("Kartu Aksi Live")
     st.caption(
-        "Rekomendasi analis realtime (Bahasa Indonesia). Bukan robot prediksi. "
-        "Agar data MT5 segar: jalankan `python scripts\\copilot_live_loop.py` di VPS."
+        "Membaca keputusan terakhir dari live loop (jantung realtime). "
+        "Jalankan CMD: `python scripts\\copilot_live_loop.py --interval 60`"
     )
-    has_pos = st.checkbox("Saya sedang open posisi", value=False, key="live_pos")
-    auto = st.checkbox("Auto-refresh tiap ~60 detik", value=False)
-    if st.button("Hitung ulang sekarang", type="primary"):
-        st.rerun()
-    try:
-        payload = build_live_decision(has_open_position=has_pos)
-    except Exception as exc:
-        st.error(f"Gagal hitung: {exc}")
-        st.info("Pastikan collector/live_loop sudah isi tabel bars.")
+    auto = st.checkbox("Auto-refresh tiap 8 detik", value=True, key="auto_action")
+    col_b1, col_b2 = st.columns(2)
+    with col_b1:
+        refresh = st.button("Refresh sekarang", type="primary")
+    with col_b2:
+        recompute = st.button("Hitung lokal (fallback)")
+
+    payload = None
+    if recompute:
+        try:
+            payload = build_live_decision(has_open_position=False)
+        except Exception as exc:
+            st.error(f"Gagal hitung lokal: {exc}")
+            st.info("Pastikan tabel bars terisi (live_loop / collector).")
+            return
+    else:
+        payload = load_latest_decision()
+        if refresh and payload is None:
+            st.warning("Belum ada keputusan tersimpan — start live_loop dulu.")
+
+    if not payload or not payload.get("decision"):
+        st.warning(
+            "Belum ada snapshot dari live loop. Buka CMD A, jalankan "
+            "`python scripts\\copilot_live_loop.py --interval 60`, "
+            "tunggu 1 siklus, lalu refresh halaman ini."
+        )
+        _auto_refresh(8, auto)
         return
+
     dec = payload["decision"]
+    st.success(
+        f"Last decision: {payload.get('ts_wib') or payload.get('ts_utc') or '?'} · "
+        f"MT5 poll: {payload.get('last_poll_utc') or '?'}"
+    )
     st.metric("ACTION", dec.get("label_action_id"), dec.get("action"))
     c1, c2, c3 = st.columns(3)
     c1.metric("Skor Setup", f"{dec.get('setup_score')}/100")
@@ -44,16 +77,50 @@ def page_action_card() -> None:
     c3.metric("Harga", dec.get("price"))
     if dec.get("blocks_add"):
         st.error("JANGAN ADD risiko baru sekarang.")
-    st.code(payload["card_id"])
+    if payload.get("card_id"):
+        st.code(payload["card_id"])
     with st.expander("Rincian skor"):
         st.json(dec.get("score_parts"))
-    st.caption(payload.get("ts_wib"))
-    if auto:
-        import time
+    st.caption(
+        "ACTION boleh stuck WAIT lama — yang harus bergerak: timestamp + harga + skor. "
+        "Kalau timestamp diam → live_loop / MT5 bermasalah."
+    )
+    _auto_refresh(8, auto)
 
-        time.sleep(60)
+
+def page_live_feed() -> None:
+    st.header("Live Feed")
+    st.caption(
+        "Riwayat singkat 'pikiran' Copilot dari tabel snapshots. "
+        "ACTION boleh sama; harga/timestamp harus berubah tiap siklus live_loop."
+    )
+    auto = st.checkbox("Auto-refresh tiap 8 detik", value=True, key="auto_feed")
+    limit = st.slider("Baris", 10, 80, 40)
+    if st.button("Refresh feed", type="primary"):
         st.rerun()
 
+    rows = list_live_feed(limit)
+    if not rows:
+        st.info("Feed kosong — jalankan live_loop supaya snapshots terisi.")
+        _auto_refresh(8, auto)
+        return
+
+    latest = rows[0]
+    st.metric("Update terakhir", latest["clock"], latest.get("ts_wib"))
+    a, b, c = st.columns(3)
+    a.metric("Harga", latest.get("price"))
+    b.metric("ACTION", latest.get("action"))
+    c.metric("Score", latest.get("score"))
+
+    lines: list[str] = []
+    for r in rows:
+        lines.append(
+            f"{r['clock']}  Price {r.get('price')}  ACTION {r.get('action')}  "
+            f"score={r.get('score')}  H4={r.get('h4')} H1={r.get('h1')} M15={r.get('m15')}"
+        )
+    st.code("\n".join(lines))
+    st.dataframe(rows, use_container_width=True)
+    _auto_refresh(8, auto)
 
 def _expected_password() -> str | None:
     env = os.environ.get("COPILOT_UI_PASSWORD", "").strip()
@@ -258,10 +325,12 @@ def main() -> None:
         st.rerun()
     page = st.sidebar.radio(
         "Page",
-        ["Kartu Aksi Live", "Radar", "Trader Memory", "Journal"],
+        ["Kartu Aksi Live", "Live Feed", "Radar", "Trader Memory", "Journal"],
     )
     if page == "Kartu Aksi Live":
         page_action_card()
+    elif page == "Live Feed":
+        page_live_feed()
     elif page == "Radar":
         page_radar()
     elif page == "Trader Memory":

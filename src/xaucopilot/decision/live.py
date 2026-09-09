@@ -39,6 +39,8 @@ def build_live_decision(has_open_position: bool = False, mode: str = "scalp") ->
         set_meta(conn, "last_setup_score", str(dec.get("setup_score")))
         set_meta(conn, "last_action_card", card)
         set_meta(conn, "last_decision_json", json.dumps(dec, default=str))
+        set_meta(conn, "last_decision_ts_wib", wib)
+        set_meta(conn, "last_decision_ts_utc", now.isoformat())
         conn.execute(
             """
             INSERT INTO snapshots(ts_utc, price, h4_thesis, h1_warning, m15_location, state, reasons_json, compression_flag, ingested_at)
