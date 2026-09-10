@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from xaucopilot.agent import log_store
@@ -13,6 +14,10 @@ from xaucopilot.db.repo import connect, get_meta, init_db, set_meta
 
 DEFAULT_LOT = 0.01
 DEFAULT_BALANCE = 100.0
+
+
+def json_dumps_safe(obj: Any) -> str:
+    return json.dumps(obj, default=str, ensure_ascii=False)[:2000]
 
 
 def _price(dec: dict) -> float | None:
@@ -140,7 +145,10 @@ def _open_sim_or_demo(
             messages.append(f"DEMO order error: {exc}")
             return None, intent
         if not od.get("ok"):
-            messages.append(f"DEMO order rejected: {od.get('comment')} ret={od.get('retcode')}")
+            messages.append(
+                f"DEMO order rejected: {od.get('comment')} ret={od.get('retcode')} "
+                f"err={od.get('last_error')}"
+            )
             log_store.insert_trade(
                 {
                     **ctx,
@@ -154,11 +162,16 @@ def _open_sim_or_demo(
                     "reject_reason": str(od.get("comment")),
                     "mt5_order_retcode": od.get("retcode"),
                     "spread_entry_usd": od.get("spread_usd"),
+                    "notes": json_dumps_safe(od),
                 }
             )
             return None, intent
+        ticket = int(od.get("ticket") or 0)
+        if ticket <= 0:
+            messages.append("DEMO REJECT: retcode OK tapi ticket kosong — tidak dicatat OPEN")
+            return None, intent
         entry = float(od["entry_price"])
-        risk = abs(entry - float(sl))
+        risk = abs(entry - float(od.get("sl") or sl))
         tid = log_store.insert_trade(
             {
                 **ctx,
@@ -168,15 +181,16 @@ def _open_sim_or_demo(
                 "lot": lot,
                 "status": "OPEN",
                 "entry_price": entry,
-                "sl_price": float(sl),
+                "sl_price": float(od.get("sl") or sl),
                 "sl_initial": float(sl),
                 "risk_points": risk,
                 "bid_entry": od.get("bid"),
                 "ask_entry": od.get("ask"),
                 "spread_entry_usd": od.get("spread_usd"),
                 "slippage_points": od.get("slippage_points"),
-                "mt5_ticket": od.get("ticket"),
+                "mt5_ticket": ticket,
                 "mt5_order_retcode": od.get("retcode"),
+                "notes": f"login={((od.get('account') or {}).get('login'))} server={((od.get('account') or {}).get('server'))}",
             }
         )
         intent["entry"] = entry
