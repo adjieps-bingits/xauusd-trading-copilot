@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import streamlit as st
 
+from xaucopilot.agent.log_store import eval_summary, list_events, list_trades
 from xaucopilot.db.repo import connect, get_meta, init_db, set_meta
 from xaucopilot.decision.live import build_live_decision
 from xaucopilot.decision.observe import list_live_feed, load_latest_decision
@@ -120,6 +121,58 @@ def page_live_feed() -> None:
         )
     st.code("\n".join(lines))
     st.dataframe(rows, use_container_width=True)
+    _auto_refresh(8, auto)
+
+
+def page_agent_desk() -> None:
+    st.header("Execution Agent Desk")
+    st.caption(
+        "Phase A SIMULATOR — paper trade dari Decision v3. "
+        "Log lengkap untuk evaluasi (bukan live order). "
+        "Jalankan live_loop (agent ON by default)."
+    )
+    auto = st.checkbox("Auto-refresh tiap 8 detik", value=True, key="auto_agent")
+    if st.button("Refresh agent", type="primary"):
+        st.rerun()
+
+    summary = eval_summary()
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Closed", summary.get("closed_trades", 0))
+    c2.metric("Open", summary.get("open_trades", 0))
+    c3.metric("Avg R", summary.get("avg_r", "—"))
+    c4.metric("Max DD R", summary.get("max_dd_r", "—"))
+
+    c5, c6, c7, c8 = st.columns(4)
+    c5.metric("Winrate", summary.get("winrate", "—"))
+    c6.metric("PF (R)", summary.get("profit_factor_r", "—"))
+    c7.metric("Sum R", summary.get("sum_r", "—"))
+    viol = summary.get("violations") or {}
+    c8.metric("Violations", int(viol.get("no_sl", 0)) + int(viol.get("add", 0)) + int(viol.get("grid", 0)))
+
+    with st.expander("Eval summary JSON", expanded=True):
+        st.json(summary)
+
+    st.subheader("Trades (eval)")
+    trades = list_trades(40)
+    if trades:
+        st.dataframe(trades, use_container_width=True)
+    else:
+        st.info("Belum ada agent_trades — biarkan live_loop jalan sampai ada BUY_PLAN/SELL_PLAN.")
+
+    st.subheader("Event log (komprehensif)")
+    events = list_events(80)
+    if events:
+        lines = [
+            f"{e.get('ts_wib')} [{e.get('event_type')}] px={e.get('price')} "
+            f"act={e.get('action')}  {e.get('message')}"
+            for e in events
+        ]
+        st.code("\n".join(lines))
+        st.dataframe(events, use_container_width=True)
+    else:
+        st.info("Belum ada agent_events.")
+
+    st.caption("CLI report: python scripts\\copilot_agent_report.py")
     _auto_refresh(8, auto)
 
 def _expected_password() -> str | None:
@@ -325,12 +378,14 @@ def main() -> None:
         st.rerun()
     page = st.sidebar.radio(
         "Page",
-        ["Kartu Aksi Live", "Live Feed", "Radar", "Trader Memory", "Journal"],
+        ["Kartu Aksi Live", "Live Feed", "Agent Desk", "Radar", "Trader Memory", "Journal"],
     )
     if page == "Kartu Aksi Live":
         page_action_card()
     elif page == "Live Feed":
         page_live_feed()
+    elif page == "Agent Desk":
+        page_agent_desk()
     elif page == "Radar":
         page_radar()
     elif page == "Trader Memory":

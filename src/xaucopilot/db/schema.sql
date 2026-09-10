@@ -92,3 +92,96 @@ CREATE TABLE IF NOT EXISTS signals (
   reasons_json TEXT,
   experimental INTEGER NOT NULL DEFAULT 1
 );
+
+-- Execution Agent v1 — comprehensive evaluation logs (Phase A simulator+)
+CREATE TABLE IF NOT EXISTS agent_trades (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_mode TEXT NOT NULL DEFAULT 'simulator',
+  symbol TEXT NOT NULL,
+  side TEXT NOT NULL,
+  lot REAL NOT NULL,
+  status TEXT NOT NULL,
+  entry_price REAL,
+  entry_ts_utc TEXT,
+  entry_ts_wib TEXT,
+  sl_price REAL,
+  sl_initial REAL,
+  tp_price REAL,
+  exit_price REAL,
+  exit_ts_utc TEXT,
+  exit_ts_wib TEXT,
+  exit_reason TEXT,
+  risk_points REAL,
+  result_points REAL,
+  result_r REAL,
+  result_usd REAL,
+  mfe_points REAL,
+  mae_points REAL,
+  mfe_r REAL,
+  mae_r REAL,
+  duration_sec REAL,
+  decision_action_entry TEXT,
+  setup_score_entry INTEGER,
+  bias_entry TEXT,
+  h4_entry TEXT,
+  h1_entry TEXT,
+  m15_entry TEXT,
+  m5_entry TEXT,
+  zone_lo REAL,
+  zone_hi REAL,
+  invalidation REAL,
+  reasons_entry_json TEXT,
+  plan_entry_json TEXT,
+  score_parts_entry_json TEXT,
+  decision_full_entry_json TEXT,
+  memory_entry_json TEXT,
+  decision_action_exit TEXT,
+  setup_score_exit INTEGER,
+  h4_exit TEXT,
+  h1_exit TEXT,
+  m15_exit TEXT,
+  decision_full_exit_json TEXT,
+  reject_reason TEXT,
+  violation_no_sl INTEGER DEFAULT 0,
+  violation_add INTEGER DEFAULT 0,
+  violation_grid INTEGER DEFAULT 0,
+  violation_other TEXT,
+  notes TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_trades_status ON agent_trades (status, entry_ts_utc);
+
+CREATE TABLE IF NOT EXISTS agent_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts_utc TEXT NOT NULL,
+  ts_wib TEXT NOT NULL,
+  trade_id INTEGER,
+  event_type TEXT NOT NULL,
+  symbol TEXT,
+  price REAL,
+  action TEXT,
+  setup_score INTEGER,
+  position_status TEXT,
+  message TEXT,
+  payload_json TEXT,
+  FOREIGN KEY(trade_id) REFERENCES agent_trades(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_events_ts ON agent_events (ts_utc DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_events_trade ON agent_events (trade_id);
+
+CREATE TABLE IF NOT EXISTS agent_equity (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts_utc TEXT NOT NULL,
+  ts_wib TEXT NOT NULL,
+  account_mode TEXT NOT NULL,
+  balance REAL NOT NULL,
+  equity REAL NOT NULL,
+  open_pnl_usd REAL,
+  closed_pnl_usd REAL,
+  dd_pct REAL,
+  open_trade_id INTEGER,
+  note TEXT
+);
