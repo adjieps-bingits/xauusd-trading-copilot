@@ -79,13 +79,19 @@ def format_agent_desk(report: dict[str, Any]) -> str:
             "",
         ]
     if pos.get("id"):
+        ticket = pos.get("mt5_ticket")
+        mode = pos.get("account_mode") or "?"
         lines += [
             f"Open trade id: {pos.get('id')} uid={pos.get('trade_uid')}",
+            f"  DB mode: {mode}  MT5 ticket: {ticket if ticket else 'NONE (PAPER/GHOST)'}",
             f"  Entry {pos.get('entry_price')}  SL {pos.get('sl_price')}",
             f"  Spread entry {pos.get('spread_entry_usd')}",
             f"  MFE_R {pos.get('mfe_r')}  MAE_R {pos.get('mae_r')}",
             "",
         ]
+        if not ticket and str(report.get("account_mode")) == "demo":
+            lines.append("WARNING: posisi ini PAPER di DB — belum tentu ada di MT5.")
+            lines.append("")
     for m in report.get("messages") or []:
         lines.append(f"- {m}")
     lines += [
@@ -299,7 +305,20 @@ def agent_step(
         },
     )
 
-    open_t = log_store.get_open_trade()
+    # Demo mode: jangan HOLD ghost paper dari simulator (itu penyebab "ada BUY di CMD tapi kosong di MT5")
+    if account_mode == "demo" and enabled:
+        orphans = log_store.close_orphan_paper_trades()
+        if orphans:
+            messages.append(
+                f"Closed ghost paper trade(s) {orphans} — bukan order MT5. Siap cari entry DEMO."
+            )
+
+    open_t = log_store.get_open_trade(
+        account_mode="demo" if account_mode == "demo" else None,
+        require_mt5_ticket=(account_mode == "demo"),
+    )
+    if account_mode != "demo":
+        open_t = log_store.get_open_trade(account_mode="simulator") or log_store.get_open_trade()
     if open_t:
         state = "HOLD"
         tid = int(open_t["id"])

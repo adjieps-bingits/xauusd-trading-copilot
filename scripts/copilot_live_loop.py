@@ -58,7 +58,12 @@ def main() -> int:
                 poll = poll_once()
             print(format_heartbeat(poll, interval), flush=True)
 
-            paper = get_open_trade()
+            paper = get_open_trade(
+                account_mode="demo" if mode == "demo" else "simulator",
+                require_mt5_ticket=(mode == "demo"),
+            )
+            if mode != "demo" and paper is None:
+                paper = get_open_trade()
             has_pos = bool(args.open_position or paper)
             payload = build_live_decision(has_open_position=has_pos)
             if args.quiet:

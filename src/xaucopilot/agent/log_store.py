@@ -106,19 +106,73 @@ def log_event(
         return int(cur.lastrowid)
 
 
-def get_open_trade(conn: sqlite3.Connection | None = None) -> dict[str, Any] | None:
+def get_open_trade(
+    conn: sqlite3.Connection | None = None,
+    *,
+    account_mode: str | None = None,
+    require_mt5_ticket: bool = False,
+) -> dict[str, Any] | None:
     own = conn is None
     if own:
         init_db()
         conn = connect()
     try:
-        row = conn.execute(
-            "SELECT * FROM agent_trades WHERE status='OPEN' ORDER BY id DESC LIMIT 1"
-        ).fetchone()
+        sql = "SELECT * FROM agent_trades WHERE status='OPEN'"
+        args: list[Any] = []
+        if account_mode:
+            sql += " AND account_mode=?"
+            args.append(account_mode)
+        if require_mt5_ticket:
+            sql += " AND mt5_ticket IS NOT NULL AND mt5_ticket != 0"
+        sql += " ORDER BY id DESC LIMIT 1"
+        row = conn.execute(sql, args).fetchone()
         return dict(row) if row else None
     finally:
         if own:
             conn.close()
+
+
+def close_orphan_paper_trades(*, reason: str = "ORPHAN_PAPER_VS_DEMO") -> list[int]:
+    """Close simulator OPEN rows that have no MT5 ticket (ghost positions)."""
+    init_db()
+    ensure_agent_tables()
+    ts_utc, ts_wib = _now()
+    closed_ids: list[int] = []
+    with connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT id FROM agent_trades
+            WHERE status='OPEN'
+              AND (account_mode='simulator' OR mt5_ticket IS NULL OR mt5_ticket=0)
+            """
+        ).fetchall()
+        for r in rows:
+            tid = int(r["id"])
+            conn.execute(
+                """
+                UPDATE agent_trades SET
+                  status='CLOSED',
+                  exit_reason=?,
+                  exit_ts_utc=?,
+                  exit_ts_wib=?,
+                  management_state='EXIT',
+                  notes=COALESCE(notes,'') || ' | orphan closed for demo sync',
+                  updated_at=?
+                WHERE id=?
+                """,
+                (reason, ts_utc, ts_wib, ts_utc, tid),
+            )
+            closed_ids.append(tid)
+        conn.commit()
+    for tid in closed_ids:
+        log_event(
+            "ORPHAN_CLOSE",
+            trade_id=tid,
+            message=f"Closed ghost paper trade #{tid} — bukan order MT5",
+            position_status="CLOSED",
+            payload={"reason": reason},
+        )
+    return closed_ids
 
 
 def insert_trade(row: dict[str, Any]) -> int:
