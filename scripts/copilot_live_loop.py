@@ -11,8 +11,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from xaucopilot.agent.log_store import get_open_trade
+from xaucopilot.agent.log_store import get_open_trade, log_event
 from xaucopilot.agent.simulator import agent_step
+from xaucopilot.analyst.engine import build_market_map
 from xaucopilot.collect.mt5_poll_loop import poll_once
 from xaucopilot.decision.live import build_live_decision
 from xaucopilot.decision.observe import format_desk_terminal, format_heartbeat
@@ -69,6 +70,31 @@ def main() -> int:
                 )
             else:
                 print(format_desk_terminal(payload, interval=interval), flush=True)
+
+            # Market Analyst map (V2 layer) — does NOT open trades
+            try:
+                mmap = build_market_map()
+                print(mmap["card"], flush=True)
+                log_event(
+                    "MARKET_MAP",
+                    symbol=mmap.get("symbol"),
+                    price=mmap.get("price"),
+                    action=payload["decision"].get("action"),
+                    setup_score=payload["decision"].get("setup_score"),
+                    position_status=payload["decision"].get("action"),
+                    message=(
+                        f"character={mmap['character'].get('character')} "
+                        f"aggr={mmap['character'].get('aggression')} "
+                        f"v1_action={payload['decision'].get('action')}"
+                    ),
+                    payload={
+                        "character": mmap.get("character"),
+                        "plans": mmap.get("plans"),
+                        "fib_near": (mmap.get("fibonacci") or {}).get("near_area"),
+                    },
+                )
+            except Exception as exc:
+                print(f"[market_map error] {exc}", flush=True)
 
             report = agent_step(
                 payload,

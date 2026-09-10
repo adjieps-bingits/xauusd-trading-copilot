@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "src"))
 import streamlit as st
 
 from xaucopilot.agent.log_store import eval_summary, list_events, list_trades
+from xaucopilot.analyst.engine import build_market_map
 from xaucopilot.db.repo import connect, get_meta, init_db, set_meta
 from xaucopilot.decision.live import build_live_decision
 from xaucopilot.decision.observe import list_live_feed, load_latest_decision
@@ -121,6 +122,41 @@ def page_live_feed() -> None:
         )
     st.code("\n".join(lines))
     st.dataframe(rows, use_container_width=True)
+    _auto_refresh(8, auto)
+
+
+def page_daily_map() -> None:
+    st.header("Daily / Live Map")
+    st.caption(
+        "Market Analyst v1 — karakter hari + Fib + SNR. "
+        "Bukan sinyal 87%. Auto-bot tetap V1 (BUY_PLAN lengkap). "
+        "Astro = context only (research NULL)."
+    )
+    auto = st.checkbox("Auto-refresh tiap 8 detik", value=True, key="auto_map")
+    if st.button("Hitung map sekarang", type="primary"):
+        st.rerun()
+    try:
+        mmap = build_market_map()
+    except Exception as exc:
+        st.error(f"Gagal build map: {exc}")
+        st.info("Pastikan live_loop/collector sudah isi bars.")
+        _auto_refresh(8, auto)
+        return
+
+    ch = mmap.get("character") or {}
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Character", ch.get("label"), ch.get("character"))
+    c2.metric("Aggression", f"{ch.get('aggression')}/5")
+    c3.metric("Preferred", ch.get("preferred"))
+    c4.metric("Price", mmap.get("price"))
+    st.code(mmap.get("card") or "")
+    with st.expander("Fibonacci"):
+        st.json(mmap.get("fibonacci"))
+    with st.expander("SNR"):
+        st.json(mmap.get("snr"))
+    with st.expander("Astro context"):
+        st.json(mmap.get("astro_context"))
+    st.caption(mmap.get("v1_note"))
     _auto_refresh(8, auto)
 
 
@@ -403,10 +439,12 @@ def main() -> None:
         st.rerun()
     page = st.sidebar.radio(
         "Page",
-        ["Kartu Aksi Live", "Live Feed", "Agent Desk", "Radar", "Trader Memory", "Journal"],
+        ["Kartu Aksi Live", "Daily Map", "Live Feed", "Agent Desk", "Radar", "Trader Memory", "Journal"],
     )
     if page == "Kartu Aksi Live":
         page_action_card()
+    elif page == "Daily Map":
+        page_daily_map()
     elif page == "Live Feed":
         page_live_feed()
     elif page == "Agent Desk":

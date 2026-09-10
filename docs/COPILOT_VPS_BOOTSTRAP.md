@@ -239,7 +239,19 @@ python scripts\copilot_live_loop.py --interval 60 --demo --lot 0.01
 - Evaluasi minimal **30 hari atau ~100 trade** (jangan jubir dari +$5 hari pertama)
 
 Spec decision: `docs/XAUUSD_COPILOT_DECISION_ENGINE_v3_SPEC.md`  
-Spec agent: `docs/XAUUSD_COPILOT_EXECUTION_AGENT_v1_SPEC.md`
+Spec agent: `docs/XAUUSD_COPILOT_EXECUTION_AGENT_v1_SPEC.md`  
+Spec analyst: `docs/XAUUSD_MARKET_ANALYST_v1_SPEC.md`
+
+### Market Analyst (V2 layer — di atas V1)
+
+Live loop mencetak **DAILY / LIVE MAP** tiap cycle:
+- Market Character (TREND / RANGE / REVERSAL_RISK)
+- Aggression 1–5
+- Fibonacci area + SNR map
+- Astro = context only (bukan trigger)
+
+UI: halaman **Daily Map**  
+**Tidak** longgarkan auto-entry V1 di fase ini — map untuk rencana human + bandingkan 2–4 minggu.
 
 Design Signal Lab indikator: `docs/XAUUSD_COPILOT_DECISION_ENGINE_v2_DESIGN.md`
 
