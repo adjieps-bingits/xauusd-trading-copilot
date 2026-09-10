@@ -1,10 +1,13 @@
-"""Phase A — paper Execution Simulator (no MT5 orders)."""
+"""Execution Agent — simulator + optional DEMO MT5 (hard-gated)."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from xaucopilot.agent import log_store
+from xaucopilot.agent.costs import DEFAULT_SPREAD_USD, estimate_spread_usd, fill_prices
+from xaucopilot.agent.journal_format import format_trade_journal
+from xaucopilot.agent.snapshot_chart import save_trade_snapshot
 from xaucopilot.db.repo import connect, get_meta, init_db, set_meta
 
 
@@ -20,10 +23,32 @@ def _price(dec: dict) -> float | None:
 def _intended_sl(dec: dict, side: str) -> float | None:
     zone = dec.get("zone") or {}
     inv = zone.get("invalid")
-    if inv is not None:
-        return float(inv)
-    # fallback: never open without SL
-    return None
+    return float(inv) if inv is not None else None
+
+
+def _ctx(dec: dict, mem: dict, action: str, score: Any) -> dict[str, Any]:
+    zone = dec.get("zone") or {}
+    h1w = (dec.get("h1") or {}).get("warning")
+    return {
+        "decision_action_entry": action,
+        "setup_score_entry": score,
+        "bias_entry": dec.get("bias"),
+        "h4_entry": (dec.get("h4") or {}).get("thesis"),
+        "h1_entry": h1w,
+        "m15_entry": (dec.get("m15") or {}).get("location"),
+        "m5_entry": (dec.get("trigger") or {}).get("reason"),
+        "zone_lo": zone.get("lo"),
+        "zone_hi": zone.get("hi"),
+        "invalidation": zone.get("invalid"),
+        "reasons_entry": dec.get("reasons_id"),
+        "plan_entry": dec.get("plan_id"),
+        "score_parts_entry": dec.get("score_parts"),
+        "decision_full_entry": dec,
+        "memory_entry": mem,
+        "tp_logic": "RUNNER",
+        "management_state": "HOLD",
+        "h1_warning_flag": "YES" if h1w in ("SOFT", "CAUTION") or dec.get("h1", {}).get("fighting") else "NO",
+    }
 
 
 def format_agent_desk(report: dict[str, Any]) -> str:
@@ -31,9 +56,8 @@ def format_agent_desk(report: dict[str, Any]) -> str:
     intent = report.get("intent") or {}
     lines = [
         "=================================================",
-        "EXECUTION AGENT v1 — SIMULATOR",
+        f"EXECUTION AGENT v1 — {str(report.get('account_mode', 'simulator')).upper()}",
         f"Time: {report.get('ts_wib')}",
-        f"Account: {report.get('account_mode', 'simulator').upper()}",
         "",
         f"POSITION: {report.get('position_label', 'FLAT')}",
         f"STATE: {report.get('state')}",
@@ -41,6 +65,7 @@ def format_agent_desk(report: dict[str, Any]) -> str:
         f"Decision ACTION: {report.get('action')}",
         f"Setup score: {report.get('setup_score')}/100",
         f"Price: {report.get('price')}",
+        f"Spread model: {report.get('spread_usd')} USD",
         "",
     ]
     if intent:
@@ -55,8 +80,9 @@ def format_agent_desk(report: dict[str, Any]) -> str:
         ]
     if pos.get("id"):
         lines += [
-            f"Open trade id: {pos.get('id')}",
+            f"Open trade id: {pos.get('id')} uid={pos.get('trade_uid')}",
             f"  Entry {pos.get('entry_price')}  SL {pos.get('sl_price')}",
+            f"  Spread entry {pos.get('spread_entry_usd')}",
             f"  MFE_R {pos.get('mfe_r')}  MAE_R {pos.get('mae_r')}",
             "",
         ]
@@ -64,45 +90,212 @@ def format_agent_desk(report: dict[str, Any]) -> str:
         lines.append(f"- {m}")
     lines += [
         "",
-        f"Violations session: {report.get('violations', 0)}",
-        f"Closed PnL R (cum): {report.get('cum_r')}",
+        f"Violations: {report.get('violations', 0)}",
+        f"Cum net R: {report.get('cum_r')}",
         "=================================================",
     ]
     return "\n".join(lines)
 
 
-def agent_step(payload: dict[str, Any], *, enabled: bool = True, lot: float = DEFAULT_LOT) -> dict[str, Any]:
+def _open_sim_or_demo(
+    *,
+    account_mode: str,
+    symbol: str,
+    side: str,
+    lot: float,
+    sl: float,
+    mid: float,
+    dec: dict,
+    mem: dict,
+    action: str,
+    score: Any,
+    messages: list[str],
+) -> tuple[dict | None, dict]:
+    """Returns (open_trade_or_none, intent)."""
+    log_store.ensure_agent_tables()
+    intent: dict[str, Any] = {
+        "side": side,
+        "entry": mid,
+        "sl": sl,
+        "lot": lot,
+        "reason": "; ".join((dec.get("reasons_id") or [])[:3]) or action,
+    }
+    ctx = _ctx(dec, mem, action, score)
+
+    if account_mode == "demo":
+        from xaucopilot.agent.mt5_demo import LiveAccountForbidden, market_order
+
+        try:
+            od = market_order(side=side, lot=lot, sl=sl, symbol=symbol)
+        except LiveAccountForbidden as exc:
+            messages.append(f"BLOCKED LIVE: {exc}")
+            return None, intent
+        except Exception as exc:
+            messages.append(f"DEMO order error: {exc}")
+            return None, intent
+        if not od.get("ok"):
+            messages.append(f"DEMO order rejected: {od.get('comment')} ret={od.get('retcode')}")
+            log_store.insert_trade(
+                {
+                    **ctx,
+                    "account_mode": "demo",
+                    "symbol": symbol,
+                    "side": side,
+                    "lot": lot,
+                    "status": "REJECTED",
+                    "entry_price": mid,
+                    "sl_price": sl,
+                    "reject_reason": str(od.get("comment")),
+                    "mt5_order_retcode": od.get("retcode"),
+                    "spread_entry_usd": od.get("spread_usd"),
+                }
+            )
+            return None, intent
+        entry = float(od["entry_price"])
+        risk = abs(entry - float(sl))
+        tid = log_store.insert_trade(
+            {
+                **ctx,
+                "account_mode": "demo",
+                "symbol": symbol,
+                "side": side,
+                "lot": lot,
+                "status": "OPEN",
+                "entry_price": entry,
+                "sl_price": float(sl),
+                "sl_initial": float(sl),
+                "risk_points": risk,
+                "bid_entry": od.get("bid"),
+                "ask_entry": od.get("ask"),
+                "spread_entry_usd": od.get("spread_usd"),
+                "slippage_points": od.get("slippage_points"),
+                "mt5_ticket": od.get("ticket"),
+                "mt5_order_retcode": od.get("retcode"),
+            }
+        )
+        intent["entry"] = entry
+        snap = save_trade_snapshot(tid, kind="entry", symbol=symbol, entry=entry, sl=sl, side=side)
+        open_row = log_store.get_open_trade()
+        if open_row:
+            log_store.update_trade(
+                tid,
+                {"snapshot_entry_path": snap, "journal_text": format_trade_journal(open_row)},
+            )
+        log_store.log_event(
+            "OPEN",
+            trade_id=tid,
+            symbol=symbol,
+            price=entry,
+            action=action,
+            setup_score=score,
+            position_status="OPEN",
+            message=f"DEMO OPEN {side} @ {entry} SL {sl} ticket={od.get('ticket')}",
+            payload={"order": od},
+        )
+        messages.append(f"DEMO OPEN {side} @ {entry} SL {sl} ticket={od.get('ticket')}")
+        return log_store.get_open_trade(), intent
+
+    # simulator
+    spreads = fill_prices(side, mid, DEFAULT_SPREAD_USD)
+    entry = spreads["entry_fill"]
+    risk = abs(entry - float(sl))
+    tid = log_store.insert_trade(
+        {
+            **ctx,
+            "account_mode": "simulator",
+            "symbol": symbol,
+            "side": side,
+            "lot": lot,
+            "status": "OPEN",
+            "entry_price": entry,
+            "sl_price": float(sl),
+            "sl_initial": float(sl),
+            "risk_points": risk,
+            "bid_entry": spreads["bid"],
+            "ask_entry": spreads["ask"],
+            "spread_entry_usd": spreads["spread_usd"],
+        }
+    )
+    intent["entry"] = entry
+    snap = save_trade_snapshot(tid, kind="entry", symbol=symbol, entry=entry, sl=sl, side=side)
+    open_row = log_store.get_open_trade()
+    if open_row:
+        log_store.update_trade(
+            tid,
+            {
+                "snapshot_entry_path": snap,
+                "journal_text": format_trade_journal(open_row),
+            },
+        )
+    log_store.log_event(
+        "OPEN",
+        trade_id=tid,
+        symbol=symbol,
+        price=entry,
+        action=action,
+        setup_score=score,
+        position_status="OPEN",
+        message=f"SIM OPEN {side} @ {entry} SL {sl} spread={spreads['spread_usd']}",
+        payload={"fills": spreads},
+    )
+    messages.append(f"SIM OPEN {side} @ {entry} SL {sl} (spread {spreads['spread_usd']})")
+    return log_store.get_open_trade(), intent
+
+
+def agent_step(
+    payload: dict[str, Any],
+    *,
+    enabled: bool = True,
+    lot: float = DEFAULT_LOT,
+    account_mode: str = "simulator",
+) -> dict[str, Any]:
     """
-    One simulator cycle from a live decision payload.
-    Never sends broker orders. Logs everything for evaluation.
+    One agent cycle.
+    account_mode: 'simulator' (default) | 'demo' (MT5 DEMO only)
     """
     init_db()
+    log_store.ensure_agent_tables()
+    if account_mode not in ("simulator", "demo"):
+        account_mode = "simulator"
+
     dec = payload.get("decision") or {}
     mem = payload.get("memory") or {}
     symbol = payload.get("symbol") or "XAUUSD"
     ts_wib = payload.get("ts_wib")
     action = dec.get("action")
     score = dec.get("setup_score")
-    price = _price(dec)
+    mid = _price(dec)
     messages: list[str] = []
     intent: dict[str, Any] = {}
     state = "WATCH"
-    account_mode = "simulator"
+    spread_usd = DEFAULT_SPREAD_USD
 
-    # Always log decision cycle for eval timeline
+    # Try live tick spread when demo (or for logging)
+    if account_mode == "demo" and enabled:
+        try:
+            from xaucopilot.agent.mt5_demo import get_tick
+
+            tick = get_tick(symbol)
+            spread_usd = estimate_spread_usd(tick, DEFAULT_SPREAD_USD)
+            if mid is None:
+                mid = (tick["bid"] + tick["ask"]) / 2.0
+        except Exception as exc:
+            messages.append(f"tick/spread fallback: {exc}")
+
     log_store.log_event(
         "DECISION",
         symbol=symbol,
-        price=price,
+        price=mid,
         action=action,
         setup_score=score,
         position_status="?",
-        message=f"cycle action={action} score={score}",
+        message=f"cycle action={action} score={score} mode={account_mode}",
         payload={
             "decision": dec,
             "memory_warnings": mem.get("warnings"),
             "ts_wib": ts_wib,
-            "force_protect_wait": mem.get("force_protect_wait"),
+            "spread_usd": spread_usd,
+            "account_mode": account_mode,
         },
     )
 
@@ -110,22 +303,28 @@ def agent_step(payload: dict[str, Any], *, enabled: bool = True, lot: float = DE
     if open_t:
         state = "HOLD"
         tid = int(open_t["id"])
-        if price is not None:
-            log_store.touch_excursions(tid, price)
+        if mid is not None:
+            log_store.touch_excursions(tid, mid)
             open_t = log_store.get_open_trade() or open_t
-
-            # SL hit
             sl = float(open_t["sl_price"]) if open_t.get("sl_price") is not None else None
             side = open_t["side"]
             hit = False
             if sl is not None:
-                if side == "BUY" and price <= sl:
+                if side == "BUY" and mid <= sl:
                     hit = True
-                if side == "SELL" and price >= sl:
+                if side == "SELL" and mid >= sl:
                     hit = True
+
             if hit:
+                # Demo: broker should close via SL; still close journal at SL
                 closed = log_store.close_trade(
-                    tid, exit_price=float(sl), exit_reason="SL_HIT", decision=dec
+                    tid,
+                    exit_price=float(sl),
+                    exit_reason="SL_HIT",
+                    decision=dec,
+                    spread_exit_usd=spread_usd,
+                    bid_exit=mid - spread_usd / 2,
+                    ask_exit=mid + spread_usd / 2,
                 )
                 log_store.log_event(
                     "SL_HIT",
@@ -135,16 +334,18 @@ def agent_step(payload: dict[str, Any], *, enabled: bool = True, lot: float = DE
                     action=action,
                     setup_score=score,
                     position_status="CLOSED",
-                    message=f"SL hit @ {sl} result_r={closed.get('result_r')}",
-                    payload={"closed": closed},
+                    message=f"SL hit R_net={closed.get('result_net_r')} cat={closed.get('post_category')}",
+                    payload={"closed": {k: closed.get(k) for k in (
+                        "result_net_r", "result_gross_r", "cost_usd_total", "post_category", "journal_text"
+                    )}},
                 )
-                messages.append(f"EXIT SL_HIT trade#{tid} R={closed.get('result_r')}")
+                messages.append(
+                    f"EXIT SL_HIT #{tid} R_net={closed.get('result_net_r')} [{closed.get('post_category')}]"
+                )
                 open_t = None
                 state = "FLAT_AFTER_SL"
             else:
-                # Early flatten: thesis gone / opposite / NO_TRADE while in position
                 h4 = (dec.get("h4") or {}).get("thesis")
-                side = open_t["side"]
                 flip = (
                     h4 == "UNCLEAR"
                     or action == "NO_TRADE"
@@ -152,174 +353,154 @@ def agent_step(payload: dict[str, Any], *, enabled: bool = True, lot: float = DE
                     or (side == "SELL" and h4 == "BULL")
                 )
                 if flip:
+                    exit_px = mid
+                    if account_mode == "demo" and open_t.get("mt5_ticket"):
+                        try:
+                            from xaucopilot.agent.mt5_demo import close_position_by_ticket
+
+                            cr = close_position_by_ticket(int(open_t["mt5_ticket"]), symbol=symbol)
+                            if cr.get("ok"):
+                                exit_px = float(cr["exit_price"])
+                                spread_usd = float(cr.get("spread_usd") or spread_usd)
+                            else:
+                                messages.append(f"DEMO flatten warn: {cr.get('comment')}")
+                        except Exception as exc:
+                            messages.append(f"DEMO flatten error: {exc}")
+                    fills = fill_prices(side, exit_px, spread_usd)
                     closed = log_store.close_trade(
-                        tid, exit_price=price, exit_reason="THESIS_FLATTEN", decision=dec
+                        tid,
+                        exit_price=float(fills["exit_fill_model"]),
+                        exit_reason="THESIS_FLATTEN",
+                        decision=dec,
+                        spread_exit_usd=spread_usd,
+                        bid_exit=fills["bid"],
+                        ask_exit=fills["ask"],
                     )
                     log_store.log_event(
                         "EXIT",
                         trade_id=tid,
                         symbol=symbol,
-                        price=price,
+                        price=exit_px,
                         action=action,
                         setup_score=score,
                         position_status="CLOSED",
-                        message=f"THESIS_FLATTEN trade#{tid} R={closed.get('result_r')}",
-                        payload={"closed": closed, "h4": h4},
+                        message=f"THESIS_FLATTEN R_net={closed.get('result_net_r')} cat={closed.get('post_category')}",
+                        payload={"category": closed.get("post_category"), "review": closed.get("post_review_text")},
                     )
-                    messages.append(f"EXIT THESIS_FLATTEN trade#{tid} R={closed.get('result_r')}")
+                    messages.append(
+                        f"EXIT THESIS_FLATTEN #{tid} R_net={closed.get('result_net_r')} [{closed.get('post_category')}]"
+                    )
                     open_t = None
                     state = "FLAT_AFTER_FLATTEN"
                 else:
+                    # PROTECT flag only in log — no aggressive trail yet (SPV)
+                    mgmt = "PROTECT" if (dec.get("h1") or {}).get("fighting") else "HOLD"
+                    log_store.update_trade(tid, {"management_state": mgmt})
                     log_store.log_event(
                         "HOLD",
                         trade_id=tid,
                         symbol=symbol,
-                        price=price,
+                        price=mid,
                         action=action,
                         setup_score=score,
                         position_status="OPEN",
-                        message=f"HOLD trade#{tid} mfe_r={open_t.get('mfe_r')} mae_r={open_t.get('mae_r')}",
-                        payload={"open": {k: open_t.get(k) for k in (
-                            "id", "side", "entry_price", "sl_price", "mfe_r", "mae_r"
-                        )}},
+                        message=f"{mgmt} #{tid} mfe_r={open_t.get('mfe_r')} mae_r={open_t.get('mae_r')} — no ADD",
+                        payload={"management_state": mgmt},
                     )
-                    messages.append(f"HOLD trade#{tid} — no ADD")
+                    messages.append(f"{mgmt} #{tid} — no ADD / no micro-TP")
 
-    # New entries only if enabled + flat
-    if enabled and open_t is None and price is not None:
+    if enabled and open_t is None and mid is not None:
         if action in ("BUY_PLAN", "SELL_PLAN"):
             side = "BUY" if action == "BUY_PLAN" else "SELL"
             sl = _intended_sl(dec, side)
             intent = {
                 "side": side,
-                "entry": price,
+                "entry": mid,
                 "sl": sl,
                 "lot": lot,
                 "reason": "; ".join((dec.get("reasons_id") or [])[:3]) or action,
             }
-
             if mem.get("force_protect_wait"):
                 log_store.log_event(
                     "REJECT",
                     symbol=symbol,
-                    price=price,
+                    price=mid,
                     action=action,
                     setup_score=score,
                     position_status="FLAT",
-                    message="REJECT Memory force WAIT — no new risk",
-                    payload={"intent": intent, "memory": mem},
+                    message="REJECT Memory force WAIT",
+                    payload={"intent": intent},
                 )
-                messages.append("REJECT — Memory/big-win: jangan open baru")
+                messages.append("REJECT — Memory/big-win: no new risk")
                 state = "BLOCKED_MEMORY"
             elif sl is None:
                 rid = log_store.insert_trade(
                     {
+                        **_ctx(dec, mem, action, score),
                         "account_mode": account_mode,
                         "symbol": symbol,
                         "side": side,
                         "lot": lot,
                         "status": "REJECTED",
-                        "entry_price": price,
+                        "entry_price": mid,
                         "sl_price": None,
                         "reject_reason": "NO_SL — guardrail",
                         "violation_no_sl": 1,
-                        "decision_action_entry": action,
-                        "setup_score_entry": score,
-                        "bias_entry": dec.get("bias"),
-                        "h4_entry": (dec.get("h4") or {}).get("thesis"),
-                        "h1_entry": (dec.get("h1") or {}).get("warning"),
-                        "m15_entry": (dec.get("m15") or {}).get("location"),
-                        "m5_entry": (dec.get("trigger") or {}).get("reason"),
-                        "decision_full_entry": dec,
-                        "memory_entry": mem,
-                        "notes": "Rejected open: missing SL",
+                        "spread_entry_usd": spread_usd,
                     }
                 )
                 log_store.log_event(
                     "REJECT",
                     trade_id=rid,
                     symbol=symbol,
-                    price=price,
+                    price=mid,
                     action=action,
                     setup_score=score,
                     position_status="REJECTED",
                     message="REJECT NO_SL",
                     payload={"intent": intent},
                 )
-                messages.append("REJECT open — tidak ada SL (guardrail)")
+                messages.append("REJECT — no SL")
                 state = "REJECT_NO_SL"
             else:
-                risk = abs(price - float(sl))
-                zone = dec.get("zone") or {}
-                tid = log_store.insert_trade(
-                    {
-                        "account_mode": account_mode,
-                        "symbol": symbol,
-                        "side": side,
-                        "lot": lot,
-                        "status": "OPEN",
-                        "entry_price": price,
-                        "sl_price": float(sl),
-                        "sl_initial": float(sl),
-                        "risk_points": risk,
-                        "decision_action_entry": action,
-                        "setup_score_entry": score,
-                        "bias_entry": dec.get("bias"),
-                        "h4_entry": (dec.get("h4") or {}).get("thesis"),
-                        "h1_entry": (dec.get("h1") or {}).get("warning"),
-                        "m15_entry": (dec.get("m15") or {}).get("location"),
-                        "m5_entry": (dec.get("trigger") or {}).get("reason"),
-                        "zone_lo": zone.get("lo"),
-                        "zone_hi": zone.get("hi"),
-                        "invalidation": zone.get("invalid"),
-                        "reasons_entry": dec.get("reasons_id"),
-                        "plan_entry": dec.get("plan_id"),
-                        "score_parts_entry": dec.get("score_parts"),
-                        "decision_full_entry": dec,
-                        "memory_entry": mem,
-                    }
-                )
-                log_store.log_event(
-                    "OPEN",
-                    trade_id=tid,
+                open_t, intent = _open_sim_or_demo(
+                    account_mode=account_mode,
                     symbol=symbol,
-                    price=price,
+                    side=side,
+                    lot=lot,
+                    sl=float(sl),
+                    mid=mid,
+                    dec=dec,
+                    mem=mem,
                     action=action,
-                    setup_score=score,
-                    position_status="OPEN",
-                    message=f"OPEN {side} @ {price} SL {sl} risk_pts={risk:.2f}",
-                    payload={"intent": intent, "trade_id": tid, "decision": dec},
+                    score=score,
+                    messages=messages,
                 )
-                messages.append(f"OPEN SIM {side} @ {price} SL {sl}")
-                open_t = log_store.get_open_trade()
-                state = "OPENED"
+                state = "OPENED" if open_t else "OPEN_FAILED"
         else:
             intent = {
                 "side": None,
-                "entry": price,
-                "sl": _intended_sl(dec, "BUY" if (dec.get("bias") == "BULLISH") else "SELL"),
+                "entry": mid,
+                "sl": _intended_sl(dec, "BUY" if dec.get("bias") == "BULLISH" else "SELL"),
                 "lot": lot,
                 "reason": f"No open — action={action}",
             }
             state = "WAIT" if action in ("WAIT", "HOLD") else action or "WATCH"
-            messages.append(f"No entry — decision {action}")
-
+            messages.append(f"No entry — {action}")
     elif not enabled:
-        messages.append("Agent disabled — decision logged only")
+        messages.append("Agent disabled")
         state = "DISABLED"
 
-    # Equity snapshot for curve
     summary = log_store.eval_summary()
     cum_r = float(summary.get("sum_r") or 0)
     with connect() as conn:
         bal_s = get_meta(conn, "agent_sim_balance")
         balance = float(bal_s) if bal_s else DEFAULT_BALANCE
-        # map 1R ≈ $1 sim unit for curve readability (configurable later)
         closed_usd = cum_r * 1.0
         open_pnl = 0.0
-        if open_t and price is not None and open_t.get("entry_price") is not None:
+        if open_t and mid is not None and open_t.get("entry_price") is not None:
             direction = 1.0 if open_t["side"] == "BUY" else -1.0
-            pts = (price - float(open_t["entry_price"])) * direction
+            pts = (mid - float(open_t["entry_price"])) * direction
             open_pnl = pts * (float(open_t["lot"] or lot) / 0.01)
         equity = balance + closed_usd + open_pnl
         peak_s = get_meta(conn, "agent_sim_peak_equity")
@@ -327,6 +508,7 @@ def agent_step(payload: dict[str, Any], *, enabled: bool = True, lot: float = DE
         peak = max(peak, equity)
         set_meta(conn, "agent_sim_peak_equity", str(peak))
         set_meta(conn, "agent_sim_balance", str(balance))
+        set_meta(conn, "agent_account_mode", account_mode)
         dd = ((equity - peak) / peak * 100.0) if peak else 0.0
         conn.commit()
 
@@ -351,17 +533,14 @@ def agent_step(payload: dict[str, Any], *, enabled: bool = True, lot: float = DE
         "enabled": enabled,
         "action": action,
         "setup_score": score,
-        "price": price,
+        "price": mid,
+        "spread_usd": spread_usd,
         "state": state,
         "position_label": pos_label,
         "position": open_t,
         "intent": intent,
         "messages": messages,
-        "violations": (
-            int((summary.get("violations") or {}).get("no_sl") or 0)
-            + int((summary.get("violations") or {}).get("add") or 0)
-            + int((summary.get("violations") or {}).get("grid") or 0)
-        ),
+        "violations": sum(int((summary.get("violations") or {}).get(k) or 0) for k in ("no_sl", "add", "grid")),
         "cum_r": cum_r,
         "eval": summary,
         "desk": "",

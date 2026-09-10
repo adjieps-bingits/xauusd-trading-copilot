@@ -8,6 +8,7 @@ scipy>=1.11.0
 requests>=2.31.0
 joblib>=1.3.0
 streamlit>=1.28.0
+matplotlib>=3.8.0
 # Optional only (home PC with MT5 terminal):
 # MetaTrader5>=5.0.45
 # Planetary backends:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Realtime loop: MT5 → Decision v3 desk → Execution Agent simulator + eval logs."""
+"""Realtime loop: MT5 → Decision v3 → Execution Agent (sim or DEMO)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from xaucopilot.agent.log_store import get_open_trade
 from xaucopilot.agent.simulator import agent_step
 from xaucopilot.collect.mt5_poll_loop import poll_once
 from xaucopilot.decision.live import build_live_decision
@@ -18,26 +19,35 @@ from xaucopilot.decision.observe import format_desk_terminal, format_heartbeat
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description="Copilot live loop + Execution Agent simulator")
-    p.add_argument("--interval", type=int, default=60, help="decision seconds (scalp default 60)")
-    p.add_argument("--no-mt5", action="store_true", help="skip MT5 poll; use DB only")
-    p.add_argument("--open-position", action="store_true", help="tell decision engine human has a position")
+    p = argparse.ArgumentParser(description="Copilot live loop + Execution Agent")
+    p.add_argument("--interval", type=int, default=60)
+    p.add_argument("--no-mt5", action="store_true")
+    p.add_argument("--open-position", action="store_true")
     p.add_argument("--once", action="store_true")
-    p.add_argument("--quiet", action="store_true", help="minimal log (legacy)")
-    p.add_argument("--no-agent", action="store_true", help="disable paper Execution Agent")
-    p.add_argument("--lot", type=float, default=0.01, help="sim lot size")
+    p.add_argument("--quiet", action="store_true")
+    p.add_argument("--no-agent", action="store_true")
+    p.add_argument("--lot", type=float, default=0.01)
+    p.add_argument(
+        "--demo",
+        action="store_true",
+        help="MT5 DEMO auto-execution (LIVE accounts hard-blocked)",
+    )
     args = p.parse_args()
     interval = max(15, int(args.interval))
     agent_on = not args.no_agent
+    mode = "demo" if args.demo else "simulator"
 
     print("=" * 49, flush=True)
     print("XAUUSD COPILOT LIVE LOOP — desk + Execution Agent", flush=True)
     print(
         f"interval={interval}s  mt5={'OFF' if args.no_mt5 else 'ON'}  "
-        f"agent={'SIMULATOR' if agent_on else 'OFF'}",
+        f"agent={'OFF' if not agent_on else mode.upper()}  lot={args.lot}",
         flush=True,
     )
-    print("Paper agent logs every cycle for forward-test evaluation.", flush=True)
+    if mode == "demo":
+        print("DEMO MODE: real orders on DEMO account only. LIVE = abort.", flush=True)
+    else:
+        print("SIMULATOR: paper trades + full journal (spread/cost/net R).", flush=True)
     print("=" * 49, flush=True)
 
     while True:
@@ -47,14 +57,10 @@ def main() -> int:
                 poll = poll_once()
             print(format_heartbeat(poll, interval), flush=True)
 
-            # Decision uses open_position if agent already has paper pos OR human flag
-            from xaucopilot.agent.log_store import get_open_trade
-
             paper = get_open_trade()
             has_pos = bool(args.open_position or paper)
             payload = build_live_decision(has_open_position=has_pos)
             if args.quiet:
-                print(payload["card_id"], flush=True)
                 print(
                     f"[update] score={payload['decision']['setup_score']} "
                     f"action={payload['decision']['action']} "
@@ -64,11 +70,16 @@ def main() -> int:
             else:
                 print(format_desk_terminal(payload, interval=interval), flush=True)
 
-            report = agent_step(payload, enabled=agent_on, lot=float(args.lot))
+            report = agent_step(
+                payload,
+                enabled=agent_on,
+                lot=float(args.lot),
+                account_mode=mode,
+            )
             print(report["desk"], flush=True)
         except Exception as exc:
             print(f"[live_loop error] {exc}", flush=True)
-            print("COPILOT masih jalan — cek MT5 terbuka + login + symbol gold.", flush=True)
+            print("Cek MT5 login. Kalau --demo: pastikan akun DEMO Exness.", flush=True)
         if args.once:
             break
         time.sleep(interval)

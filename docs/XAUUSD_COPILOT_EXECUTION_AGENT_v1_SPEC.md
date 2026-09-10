@@ -48,27 +48,20 @@ Bot **bukan otak baru**. Otak = Decision Engine v3 yang sama. Agent hanya menerj
 - UI: halaman **Agent Desk** + log eksekusi.
 - Tujuan: pastikan mapping decision → order **masuk akal** sebelum sentuh broker.
 
-### Phase B — MT5 Demo Auto Execution
+### Phase B — MT5 Demo Auto Execution (AVAILABLE via `--demo`)
 
-- Hanya akun **DEMO** (hard gate di config).
-- `order_send` BUY/SELL + SL **wajib** pada setiap open.
-- Lot kecil fixed (default `0.01`) — bukan martingale.
-- Semua fill + alasan masuk journal / `agent_trades`.
+- Hanya akun **DEMO** (hard gate: LIVE abort).
+- `order_send` BUY/SELL + SL **wajib**; TP = RUNNER (no fixed 2R).
+- Lot default `0.01`.
+- Journal wajib hitung **gross vs net after spread/cost**.
 
-### Phase C — Review 30 hari
+```bat
+python scripts\copilot_live_loop.py --interval 60 --demo --lot 0.01
+```
 
-Bandingkan Agent vs manusia (journal):
+### Phase C — Review 30 hari / ~100 trade
 
-| Metrik | Target eksperimen |
-|--------|-------------------|
-| Total trade | dicatat |
-| Winrate | dicatat (bukan holy grail) |
-| Average R | dicatat |
-| Max DD | dicatat |
-| Profit factor | dicatat |
-| Violations (no SL / ADD / grid) | **harus 0** |
-
-Pertanyaan review: Agent lebih disiplin? Terlalu lambat? Terlalu sering? Menangkap gaya Jan 26–28 runner tanpa meniru Jan 29?
+Jangan jubir dari 1 hari. Metric: total, winrate, avg R **net**, PF, max DD, streak, **spread_cost_eaten_trades**, post_categories A–E.
 
 ---
 
@@ -151,50 +144,19 @@ Violations this session: 0
 
 ---
 
-## Data / log evaluasi (Phase A — IMPLEMENTED)
+## Data / log evaluasi (Phase A/B — IMPLEMENTED)
 
-Tujuan log: **setiap siklus + setiap trade** bisa diaudit (bukan cuma PnL akhir).
+Setiap trade menyimpan journal SPV-style:
 
-### `agent_trades` (1 baris = 1 attempt / posisi)
+- bid/ask/spread entry+exit, commission, slippage
+- **gross vs net R/USD after cost** (spread model default 0.25 USD)
+- H4/H1/M15/M5 + setup score + reasons + full decision JSON
+- management state HOLD/PROTECT/EXIT (no aggressive trail yet)
+- snapshots `data/copilot/trade_snapshots/trade_{id}_entry|exit.png`
+- post category A–E + review text
+- export: `python scripts/copilot_agent_export.py` → CSV/JSON/journals.txt
 
-| Field group | Isi |
-|-------------|-----|
-| Identitas | id, account_mode=`simulator`, symbol, side, lot, status=`OPEN\|CLOSED\|REJECTED` |
-| Entry | entry_price, entry_ts_utc/wib, sl_price, sl_initial, risk_points |
-| Exit | exit_price, exit_ts, exit_reason (`SL_HIT\|THESIS_FLATTEN\|…`), duration_sec |
-| Hasil | result_points, **result_r**, result_usd, **mfe/mae** (points + R) |
-| Konteks entry | action, setup_score, bias, H4/H1/M15/M5, zone, reasons/plan/score_parts JSON, **decision_full JSON**, memory JSON |
-| Konteks exit | action/score/H4/H1/M15 + decision_full_exit JSON |
-| Guardrail | reject_reason, violation_no_sl / add / grid |
-
-### `agent_events` (timeline komprehensif)
-
-Setiap cycle / aksi:
-
-`DECISION` · `OPEN` · `HOLD` · `SL_HIT` · `EXIT` · `REJECT` (+ payload JSON penuh)
-
-### `agent_equity`
-
-Balance / equity / open_pnl / closed_pnl / dd_pct per cycle.
-
-### Cara baca evaluasi
-
-- UI: **Agent Desk**
-- CLI: `python scripts\copilot_agent_report.py`
-- Metrik: winrate, avg R, PF(R), max DD(R), MFE/MAE, exit_reasons, **violations harus 0**
-
-Reuse Decision v3 + `snapshots`; **jangan** fork engine score.
-
----
-
-## Urutan kerja Cursor
-
-1. **Phase A:** Simulator + Agent Desk + comprehensive logs ✅ (2026-09-10)  
-2. Forward-test sim beberapa sesi  
-3. Baru Phase B: MT5 demo `order_send`  
-4. Phase C: laporan 30 hari  
-
-**Jangan coding Phase B sampai Phase A observable & review SPV.**
+Tabel: `agent_trades` · `agent_events` · `agent_equity`
 
 ---
 

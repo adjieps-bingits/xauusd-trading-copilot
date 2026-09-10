@@ -224,15 +224,22 @@ Di UI:
 CMD A harus cetak block `COPILOT LIVE UPDATE` + heartbeat `COPILOT ALIVE` tiap interval.
 Kalau timestamp diam → MT5 / loop bermasalah (bukan UI).
 
-Live loop juga menjalankan **Execution Agent SIMULATOR** (default ON):
+Live loop juga menjalankan **Execution Agent** (default **SIMULATOR**):
 - paper BUY/SELL dari `BUY_PLAN`/`SELL_PLAN` + SL wajib
-- log lengkap di `agent_trades` / `agent_events` / `agent_equity`
-- UI: **Agent Desk** · CLI: `python scripts\copilot_agent_report.py`
+- journal lengkap: bid/ask/spread/cost/**net R**/post-category A–E + snapshot chart
+- UI: **Agent Desk** · export: `python scripts\copilot_agent_export.py`
 - Matikan agent: `--no-agent`
-- Belum ada `order_send` MT5 (Phase B nanti)
 
-Spec: `docs/XAUUSD_COPILOT_DECISION_ENGINE_v3_SPEC.md`  
-Agent: `docs/XAUUSD_COPILOT_EXECUTION_AGENT_v1_SPEC.md`
+**DEMO auto-trade (Exness DEMO only):**
+```bat
+python scripts\copilot_live_loop.py --interval 60 --demo --lot 0.01
+```
+- Akun **LIVE ditolak keras**
+- No martingale / grid / ADD / fixed TP 2R
+- Evaluasi minimal **30 hari atau ~100 trade** (jangan jubir dari +$5 hari pertama)
+
+Spec decision: `docs/XAUUSD_COPILOT_DECISION_ENGINE_v3_SPEC.md`  
+Spec agent: `docs/XAUUSD_COPILOT_EXECUTION_AGENT_v1_SPEC.md`
 
 Design Signal Lab indikator: `docs/XAUUSD_COPILOT_DECISION_ENGINE_v2_DESIGN.md`
 

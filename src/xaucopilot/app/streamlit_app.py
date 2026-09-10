@@ -172,7 +172,32 @@ def page_agent_desk() -> None:
     else:
         st.info("Belum ada agent_events.")
 
-    st.caption("CLI report: python scripts\\copilot_agent_report.py")
+    st.subheader("Closed trade journals")
+    closed = [t for t in trades if t.get("status") == "CLOSED"]
+    if closed:
+        pick = st.selectbox(
+            "Trade",
+            options=[t["id"] for t in closed],
+            format_func=lambda i: f"#{i} {next(t['side'] for t in closed if t['id']==i)} "
+            f"R_net={next((t.get('result_net_r') for t in closed if t['id']==i), None)} "
+            f"[{next((t.get('post_category') for t in closed if t['id']==i), '?')}]",
+        )
+        chosen = next(t for t in closed if t["id"] == pick)
+        st.code(chosen.get("journal_text") or "(journal kosong)")
+        if chosen.get("snapshot_entry_path"):
+            try:
+                st.image(chosen["snapshot_entry_path"], caption="entry snapshot")
+            except Exception:
+                st.caption(chosen["snapshot_entry_path"])
+        if chosen.get("snapshot_exit_path"):
+            try:
+                st.image(chosen["snapshot_exit_path"], caption="exit snapshot")
+            except Exception:
+                st.caption(chosen["snapshot_exit_path"])
+    st.caption(
+        "Export: `python scripts\\copilot_agent_export.py` → data/copilot/exports/ "
+        "(CSV/JSON/journals). Demo orders: live_loop `--demo` (LIVE blocked)."
+    )
     _auto_refresh(8, auto)
 
 def _expected_password() -> str | None:
