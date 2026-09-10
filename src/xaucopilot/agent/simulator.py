@@ -7,6 +7,12 @@ from typing import Any
 
 from xaucopilot.agent import log_store
 from xaucopilot.agent.costs import DEFAULT_SPREAD_USD, estimate_spread_usd, fill_prices
+from xaucopilot.agent.exit_engine import (
+    DEFAULT_SCALP_POINTS,
+    evaluate_exit,
+    favorable_points,
+    resolve_exit_personality,
+)
 from xaucopilot.agent.journal_format import format_trade_journal
 from xaucopilot.agent.snapshot_chart import save_trade_snapshot
 from xaucopilot.db.repo import connect, get_meta, init_db, set_meta
@@ -14,6 +20,39 @@ from xaucopilot.db.repo import connect, get_meta, init_db, set_meta
 
 DEFAULT_LOT = 0.01
 DEFAULT_BALANCE = 100.0
+
+
+def _current_balance(account_mode: str) -> float:
+    if account_mode == "demo":
+        try:
+            from xaucopilot.agent.mt5_demo import get_account_balance
+
+            return float(get_account_balance().get("balance") or DEFAULT_BALANCE)
+        except Exception:
+            pass
+    with connect() as conn:
+        bal_s = get_meta(conn, "agent_sim_balance")
+        return float(bal_s) if bal_s else DEFAULT_BALANCE
+
+
+def _market_character_hint() -> tuple[str | None, int | None]:
+    with connect() as conn:
+        ch = get_meta(conn, "last_market_character")
+        ag = get_meta(conn, "last_aggression")
+    try:
+        return ch, int(ag) if ag is not None else None
+    except Exception:
+        return ch, None
+
+
+def _broker_close(open_t: dict, symbol: str, *, volume: float | None = None) -> dict[str, Any]:
+    from xaucopilot.agent.mt5_demo import close_position_by_ticket
+
+    ticket = open_t.get("mt5_ticket")
+    if not ticket:
+        return {"ok": False, "comment": "no mt5_ticket"}
+    return close_position_by_ticket(int(ticket), symbol=symbol, volume=volume)
+
 
 
 def json_dumps_safe(obj: Any) -> str:
@@ -71,6 +110,7 @@ def format_agent_desk(report: dict[str, Any]) -> str:
         f"Setup score: {report.get('setup_score')}/100",
         f"Price: {report.get('price')}",
         f"Spread model: {report.get('spread_usd')} USD",
+        f"Exit mode: {report.get('exit_label') or '-'}",
         "",
     ]
     if intent:
@@ -213,7 +253,23 @@ def _open_sim_or_demo(
             payload={"order": od},
         )
         messages.append(f"DEMO OPEN {side} @ {entry} SL {sl} ticket={od.get('ticket')}")
-        return log_store.get_open_trade(), intent
+        # attach exit personality
+        ch_name, aggr = _market_character_hint()
+        pers = resolve_exit_personality(
+            balance=_current_balance("demo"), character=ch_name, aggression=aggr
+        )
+        log_store.update_trade(
+            tid,
+            {
+                "exit_mode": pers["exit_mode"],
+                "equity_phase": pers["equity_phase"],
+                "tp_target_points": pers["scalp_points"],
+                "remaining_lot": float(od.get("lot") or lot),
+                "partial_done": 0,
+            },
+        )
+        messages.append(f"Exit plan: {pers['label']} — {pers['note']}")
+        return log_store.get_open_trade(account_mode="demo", require_mt5_ticket=True), intent
 
     # simulator
     spreads = fill_prices(side, mid, DEFAULT_SPREAD_USD)
@@ -259,7 +315,22 @@ def _open_sim_or_demo(
         payload={"fills": spreads},
     )
     messages.append(f"SIM OPEN {side} @ {entry} SL {sl} (spread {spreads['spread_usd']})")
-    return log_store.get_open_trade(), intent
+    ch_name, aggr = _market_character_hint()
+    pers = resolve_exit_personality(
+        balance=_current_balance("simulator"), character=ch_name, aggression=aggr
+    )
+    log_store.update_trade(
+        tid,
+        {
+            "exit_mode": pers["exit_mode"],
+            "equity_phase": pers["equity_phase"],
+            "tp_target_points": pers["scalp_points"],
+            "remaining_lot": lot,
+            "partial_done": 0,
+        },
+    )
+    messages.append(f"Exit plan: {pers['label']} — {pers['note']}")
+    return log_store.get_open_trade(account_mode="simulator"), intent
 
 
 def agent_step(
@@ -378,69 +449,190 @@ def agent_step(
                 open_t = None
                 state = "FLAT_AFTER_SL"
             else:
-                h4 = (dec.get("h4") or {}).get("thesis")
-                flip = (
-                    h4 == "UNCLEAR"
-                    or action == "NO_TRADE"
-                    or (side == "BUY" and h4 == "BEAR")
-                    or (side == "SELL" and h4 == "BULL")
+                # Exit Engine v2 — TP pencopet / partial (before thesis flatten)
+                ch_name, aggr = _market_character_hint()
+                bal = _current_balance(account_mode)
+                personality = resolve_exit_personality(
+                    balance=bal, character=ch_name, aggression=aggr
                 )
-                if flip:
-                    exit_px = mid
-                    if account_mode == "demo" and open_t.get("mt5_ticket"):
-                        try:
-                            from xaucopilot.agent.mt5_demo import close_position_by_ticket
+                # persist personality on open trade if missing
+                if not open_t.get("exit_mode"):
+                    log_store.update_trade(
+                        tid,
+                        {
+                            "exit_mode": personality["exit_mode"],
+                            "equity_phase": personality["equity_phase"],
+                            "tp_target_points": personality["scalp_points"],
+                            "remaining_lot": open_t.get("lot"),
+                        },
+                    )
+                    open_t = log_store.get_open_trade(
+                        account_mode="demo" if account_mode == "demo" else "simulator",
+                        require_mt5_ticket=(account_mode == "demo"),
+                    ) or open_t
 
-                            cr = close_position_by_ticket(int(open_t["mt5_ticket"]), symbol=symbol)
+                partial_done = bool(int(open_t.get("partial_done") or 0))
+                # If trade already marked SCALP/ATTACK use stored mode for evaluate
+                pers = dict(personality)
+                if open_t.get("exit_mode"):
+                    pers["exit_mode"] = open_t["exit_mode"]
+                    if open_t.get("tp_target_points"):
+                        pers["scalp_points"] = float(open_t["tp_target_points"])
+                ex = evaluate_exit(
+                    side=side,
+                    entry=float(open_t["entry_price"]),
+                    price=mid,
+                    personality=pers,
+                    partial_done=partial_done,
+                )
+                if ex:
+                    pts_now = favorable_points(side, float(open_t["entry_price"]), mid)
+                    if ex["reason"] == "TP_PARTIAL":
+                        lot_now = float(open_t.get("remaining_lot") or open_t.get("lot") or lot)
+                        close_vol = round(max(0.01, lot_now * 0.5), 2)
+                        if account_mode == "demo":
+                            cr = _broker_close(open_t, symbol, volume=close_vol)
+                            if not cr.get("ok"):
+                                messages.append(f"DEMO partial warn: {cr.get('comment')}")
+                            else:
+                                mid = float(cr.get("exit_price") or mid)
+                                spread_usd = float(cr.get("spread_usd") or spread_usd)
+                        remain = max(0.01, round(lot_now - close_vol, 2))
+                        log_store.update_trade(
+                            tid,
+                            {
+                                "partial_done": 1,
+                                "remaining_lot": remain,
+                                "lot": remain,
+                                "management_state": "RUNNER",
+                                "notes": (open_t.get("notes") or "")
+                                + f" | TP_PARTIAL +{pts_now:.0f}pts closed {close_vol}",
+                            },
+                        )
+                        log_store.log_event(
+                            "TP_PARTIAL",
+                            trade_id=tid,
+                            symbol=symbol,
+                            price=mid,
+                            action=action,
+                            setup_score=score,
+                            position_status="OPEN",
+                            message=ex["message"],
+                            payload={"points": pts_now, "closed_lot": close_vol, "remain": remain},
+                        )
+                        messages.append(ex["message"])
+                        open_t = log_store.get_open_trade(
+                            account_mode="demo" if account_mode == "demo" else "simulator",
+                            require_mt5_ticket=(account_mode == "demo"),
+                        )
+                        state = "RUNNER_AFTER_PARTIAL"
+                    else:
+                        # TP_SCALP full close
+                        exit_px = mid
+                        if account_mode == "demo" and open_t.get("mt5_ticket"):
+                            cr = _broker_close(open_t, symbol)
                             if cr.get("ok"):
                                 exit_px = float(cr["exit_price"])
                                 spread_usd = float(cr.get("spread_usd") or spread_usd)
                             else:
-                                messages.append(f"DEMO flatten warn: {cr.get('comment')}")
-                        except Exception as exc:
-                            messages.append(f"DEMO flatten error: {exc}")
-                    fills = fill_prices(side, exit_px, spread_usd)
-                    closed = log_store.close_trade(
-                        tid,
-                        exit_price=float(fills["exit_fill_model"]),
-                        exit_reason="THESIS_FLATTEN",
-                        decision=dec,
-                        spread_exit_usd=spread_usd,
-                        bid_exit=fills["bid"],
-                        ask_exit=fills["ask"],
+                                messages.append(f"DEMO TP close warn: {cr.get('comment')}")
+                        fills = fill_prices(side, exit_px, spread_usd)
+                        closed = log_store.close_trade(
+                            tid,
+                            exit_price=float(fills["exit_fill_model"]),
+                            exit_reason="TP_SCALP",
+                            decision=dec,
+                            spread_exit_usd=spread_usd,
+                            bid_exit=fills["bid"],
+                            ask_exit=fills["ask"],
+                        )
+                        log_store.log_event(
+                            "TP_SCALP",
+                            trade_id=tid,
+                            symbol=symbol,
+                            price=exit_px,
+                            action=action,
+                            setup_score=score,
+                            position_status="CLOSED",
+                            message=f"TP_SCALP +{pts_now:.0f}pts R_net={closed.get('result_net_r')}",
+                            payload={"points": pts_now, "personality": pers},
+                        )
+                        messages.append(
+                            f"EXIT TP_SCALP #{tid} +{pts_now:.0f} poin "
+                            f"R_net={closed.get('result_net_r')}"
+                        )
+                        open_t = None
+                        state = "FLAT_AFTER_TP"
+
+                if open_t is not None:
+                    h4 = (dec.get("h4") or {}).get("thesis")
+                    flip = (
+                        h4 == "UNCLEAR"
+                        or action == "NO_TRADE"
+                        or (side == "BUY" and h4 == "BEAR")
+                        or (side == "SELL" and h4 == "BULL")
                     )
-                    log_store.log_event(
-                        "EXIT",
-                        trade_id=tid,
-                        symbol=symbol,
-                        price=exit_px,
-                        action=action,
-                        setup_score=score,
-                        position_status="CLOSED",
-                        message=f"THESIS_FLATTEN R_net={closed.get('result_net_r')} cat={closed.get('post_category')}",
-                        payload={"category": closed.get("post_category"), "review": closed.get("post_review_text")},
-                    )
-                    messages.append(
-                        f"EXIT THESIS_FLATTEN #{tid} R_net={closed.get('result_net_r')} [{closed.get('post_category')}]"
-                    )
-                    open_t = None
-                    state = "FLAT_AFTER_FLATTEN"
-                else:
-                    # PROTECT flag only in log — no aggressive trail yet (SPV)
-                    mgmt = "PROTECT" if (dec.get("h1") or {}).get("fighting") else "HOLD"
-                    log_store.update_trade(tid, {"management_state": mgmt})
-                    log_store.log_event(
-                        "HOLD",
-                        trade_id=tid,
-                        symbol=symbol,
-                        price=mid,
-                        action=action,
-                        setup_score=score,
-                        position_status="OPEN",
-                        message=f"{mgmt} #{tid} mfe_r={open_t.get('mfe_r')} mae_r={open_t.get('mae_r')} — no ADD",
-                        payload={"management_state": mgmt},
-                    )
-                    messages.append(f"{mgmt} #{tid} — no ADD / no micro-TP")
+                    if flip:
+                        exit_px = mid
+                        if account_mode == "demo" and open_t.get("mt5_ticket"):
+                            try:
+                                cr = _broker_close(open_t, symbol)
+                                if cr.get("ok"):
+                                    exit_px = float(cr["exit_price"])
+                                    spread_usd = float(cr.get("spread_usd") or spread_usd)
+                                else:
+                                    messages.append(f"DEMO flatten warn: {cr.get('comment')}")
+                            except Exception as exc:
+                                messages.append(f"DEMO flatten error: {exc}")
+                        fills = fill_prices(side, exit_px, spread_usd)
+                        closed = log_store.close_trade(
+                            tid,
+                            exit_price=float(fills["exit_fill_model"]),
+                            exit_reason="THESIS_FLATTEN",
+                            decision=dec,
+                            spread_exit_usd=spread_usd,
+                            bid_exit=fills["bid"],
+                            ask_exit=fills["ask"],
+                        )
+                        log_store.log_event(
+                            "EXIT",
+                            trade_id=tid,
+                            symbol=symbol,
+                            price=exit_px,
+                            action=action,
+                            setup_score=score,
+                            position_status="CLOSED",
+                            message=f"THESIS_FLATTEN R_net={closed.get('result_net_r')} cat={closed.get('post_category')}",
+                            payload={"category": closed.get("post_category"), "review": closed.get("post_review_text")},
+                        )
+                        messages.append(
+                            f"EXIT THESIS_FLATTEN #{tid} R_net={closed.get('result_net_r')} [{closed.get('post_category')}]"
+                        )
+                        open_t = None
+                        state = "FLAT_AFTER_FLATTEN"
+                    elif state != "RUNNER_AFTER_PARTIAL":
+                        mgmt = "PROTECT" if (dec.get("h1") or {}).get("fighting") else "HOLD"
+                        pts_now = favorable_points(side, float(open_t["entry_price"]), mid)
+                        tgt = float(open_t.get("tp_target_points") or DEFAULT_SCALP_POINTS)
+                        log_store.update_trade(tid, {"management_state": mgmt})
+                        log_store.log_event(
+                            "HOLD",
+                            trade_id=tid,
+                            symbol=symbol,
+                            price=mid,
+                            action=action,
+                            setup_score=score,
+                            position_status="OPEN",
+                            message=(
+                                f"{mgmt} #{tid} +{pts_now:.0f}/{tgt:.0f}pts "
+                                f"mode={open_t.get('exit_mode') or pers.get('exit_mode')} — no ADD"
+                            ),
+                            payload={"management_state": mgmt, "points": pts_now, "tp_target": tgt},
+                        )
+                        messages.append(
+                            f"{mgmt} #{tid} +{pts_now:.0f}/{tgt:.0f} poin "
+                            f"({open_t.get('exit_mode') or 'SCALP'}) — no ADD"
+                        )
 
     if enabled and open_t is None and mid is not None:
         if action in ("BUY_PLAN", "SELL_PLAN"):
@@ -560,6 +752,11 @@ def agent_step(
     if open_t:
         pos_label = f"{open_t['side']} {open_t['lot']} @ {open_t['entry_price']}"
 
+    ch_name, aggr = _market_character_hint()
+    pers = resolve_exit_personality(
+        balance=_current_balance(account_mode), character=ch_name, aggression=aggr
+    )
+
     report = {
         "ts_wib": ts_wib,
         "account_mode": account_mode,
@@ -573,6 +770,8 @@ def agent_step(
         "position": open_t,
         "intent": intent,
         "messages": messages,
+        "exit_label": pers.get("label"),
+        "exit_personality": pers,
         "violations": sum(int((summary.get("violations") or {}).get(k) or 0) for k in ("no_sl", "add", "grid")),
         "cum_r": cum_r,
         "eval": summary,

@@ -240,7 +240,20 @@ python scripts\copilot_live_loop.py --interval 60 --demo --lot 0.01
 
 Spec decision: `docs/XAUUSD_COPILOT_DECISION_ENGINE_v3_SPEC.md`  
 Spec agent: `docs/XAUUSD_COPILOT_EXECUTION_AGENT_v1_SPEC.md`  
-Spec analyst: `docs/XAUUSD_MARKET_ANALYST_v1_SPEC.md`
+Spec analyst: `docs/XAUUSD_MARKET_ANALYST_v1_SPEC.md`  
+Spec exit: `docs/XAUUSD_EXIT_ENGINE_v2_SPEC.md`
+
+### Exit Engine v2 (TP pencopet = core)
+
+Sesuai cerita Januari: pencopet dulu → cushion → attack.
+
+| Phase | Kapan TP |
+|-------|----------|
+| SURVIVAL (&lt;$500) | **+150 poin** (= harga +1.50) → close 100% (`TP_SCALP`) |
+| CUSHION | sama scalp default |
+| ATTACK (cushion + aggr≥4 + trend) | 50% @ +150, sisa runner |
+
+1 poin = `0.01` harga XAUUSD. Log HOLD tampil `+X/150 poin`.
 
 ### Market Analyst (V2 layer — di atas V1)
 
@@ -260,8 +273,8 @@ Design Signal Lab indikator: `docs/XAUUSD_COPILOT_DECISION_ENGINE_v2_DESIGN.md`
 ## Jangan dulu
 
 - RSI / MACD soup / Phase 4 Signal Lab sampai Memory dipakai  
-- Auto buy/sell
-
+- Auto buy/sell live (demo OK)  
+- No-TP ekstrem di Survival (pakai Exit Engine v2)
 
 ---
 

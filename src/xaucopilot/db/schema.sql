@@ -172,6 +172,11 @@ CREATE TABLE IF NOT EXISTS agent_trades (
   post_review_text TEXT,
   mt5_ticket INTEGER,
   mt5_order_retcode INTEGER,
+  exit_mode TEXT,
+  equity_phase TEXT,
+  tp_target_points REAL,
+  partial_done INTEGER DEFAULT 0,
+  remaining_lot REAL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );

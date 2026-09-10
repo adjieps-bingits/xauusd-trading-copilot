@@ -56,6 +56,11 @@ def ensure_agent_tables(conn: sqlite3.Connection | None = None) -> None:
             ("post_review_text", "TEXT"),
             ("mt5_ticket", "INTEGER"),
             ("mt5_order_retcode", "INTEGER"),
+            ("exit_mode", "TEXT"),
+            ("equity_phase", "TEXT"),
+            ("tp_target_points", "REAL"),
+            ("partial_done", "INTEGER DEFAULT 0"),
+            ("remaining_lot", "REAL"),
         ]
         for name, typ in alters:
             if name not in cols:

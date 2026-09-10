@@ -261,8 +261,9 @@ def close_position_by_ticket(
     symbol: str | None = None,
     mt5_path: str | None = None,
     deviation: int = 40,
+    volume: float | None = None,
 ) -> dict[str, Any]:
-    """Close a position (for thesis flatten). SL hits handled by broker."""
+    """Close a position (full or partial). SL hits handled by broker."""
     init_mt5(mt5_path)
     try:
         mt5 = _import_mt5()
@@ -278,6 +279,10 @@ def close_position_by_ticket(
         sym = pos.symbol
         info = mt5.symbol_info(sym)
         tick = mt5.symbol_info_tick(sym)
+        vol = float(volume) if volume is not None else float(pos.volume)
+        step = float(getattr(info, "volume_step", 0.01) or 0.01)
+        vmin = float(getattr(info, "volume_min", 0.01) or 0.01)
+        vol = max(vmin, min(float(pos.volume), round(vol / step) * step))
         if pos.type == mt5.POSITION_TYPE_BUY:
             order_type = mt5.ORDER_TYPE_SELL
             price = float(tick.bid)
@@ -290,13 +295,13 @@ def close_position_by_ticket(
             request = {
                 "action": mt5.TRADE_ACTION_DEAL,
                 "symbol": sym,
-                "volume": float(pos.volume),
+                "volume": float(vol),
                 "type": order_type,
                 "position": int(pos.ticket),
                 "price": price,
                 "deviation": int(deviation),
                 "magic": 260910,
-                "comment": "XAU Copilot flatten",
+                "comment": "XAU Copilot exit",
                 "type_time": mt5.ORDER_TIME_GTC,
                 "type_filling": filling,
             }
@@ -307,6 +312,7 @@ def close_position_by_ticket(
                     "ok": True,
                     "retcode": int(result.retcode),
                     "exit_price": float(result.price) if result.price else price,
+                    "volume_closed": float(vol),
                     "bid": float(tick.bid),
                     "ask": float(tick.ask),
                     "spread_usd": float(tick.ask) - float(tick.bid),
@@ -321,6 +327,16 @@ def close_position_by_ticket(
             "spread_usd": float(tick.ask) - float(tick.bid),
             "comment": getattr(last, "comment", str(mt5.last_error())),
         }
+    finally:
+        shutdown_mt5()
+
+
+def get_account_balance(mt5_path: str | None = None) -> dict[str, Any]:
+    init_mt5(mt5_path)
+    try:
+        mt5 = _import_mt5()
+        acc = assert_demo_account(mt5)
+        return acc
     finally:
         shutdown_mt5()
 
