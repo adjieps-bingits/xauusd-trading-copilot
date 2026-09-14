@@ -433,14 +433,28 @@ def page_journal() -> None:
 def main() -> None:
     st.set_page_config(page_title="XAUUSD Copilot", layout="wide")
     require_login()
-    st.title("XAUUSD Trading Copilot")
     if _expected_password() and st.sidebar.button("Logout"):
         st.session_state.pop("authed", None)
         st.rerun()
     page = st.sidebar.radio(
         "Page",
-        ["Kartu Aksi Live", "Daily Map", "Live Feed", "Agent Desk", "Radar", "Trader Memory", "Journal"],
+        [
+            "Kartu Aksi Live",
+            "Daily Map",
+            "Live Feed",
+            "Agent Desk",
+            "Radar",
+            "Trader Memory",
+            "Journal",
+            "Trading Lab",
+        ],
     )
+    if page == "Trading Lab":
+        from xaucopilot.app.lab_app import render as render_lab
+
+        render_lab()
+        return
+    st.title("XAUUSD Trading Copilot")
     if page == "Kartu Aksi Live":
         page_action_card()
     elif page == "Daily Map":

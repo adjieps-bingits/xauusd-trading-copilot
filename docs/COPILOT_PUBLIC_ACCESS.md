@@ -36,6 +36,12 @@ Cek IP public VPS di panel Navacloud / `ipconfig`.
 - Kalau panel Navacloud punya firewall cloud, buka port **8501** di sana juga
 - MT5 + collector tetap jalan di VPS; UI hanya baca DB
 
+## Trading Lab (halaman baru)
+
+Sidebar **Trading Lab** di dashboard yang sama (`8501`). Kartu live, Daily Map, dan halaman lain tidak diganti. Tidak kirim order.
+
+Pita histori **tidak ada di GitHub**. Tanpa folder `data\lab` halaman terbuka, tapi chart dan monitor kosong. Kalau mau angkanya di VPS, copy folder `data\lab` dari laptop (parquet), jangan di-commit.
+
 ## Optional: keep UI running
 
 Biarkan jendela CMD terbuka, atau buat Windows Task Scheduler / NSSM service later.
