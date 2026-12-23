@@ -1,0 +1,29 @@
+{
+  "name": "xauusd-trading-copilot",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "XAUUSD Time-Price Intelligence Engine & Trading Copilot (React + TypeScript + Gemini)",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@google/genai": "^1.0.0",
+    "express": "^4.21.2",
+    "lightweight-charts": "^4.2.3",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.6.3",
+    "vite": "^6.0.11"
+  }
+}
