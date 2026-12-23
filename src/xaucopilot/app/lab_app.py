@@ -36,6 +36,7 @@ simulate_taken = _sim_stats.simulate_taken
 summarize = _sim_stats.summarize
 write_sim = _sim_stats.write_sim
 from xaucopilot.lab.store import open_case, save_results
+from xaucopilot.app.persona_lab_panel import render_persona_lab
 
 def configure_page() -> None:
     st.set_page_config(page_title="Trading Lab", layout="wide")
@@ -170,6 +171,7 @@ def _monitor_trades() -> tuple[pd.DataFrame | None, dict]:
         "sl_points": None,
         "min_score": DEFAULT_MIN_SCORE,
         "horizon": DEFAULT_HORIZON,
+        "lot": 0.01,
         "date_from": None,
         "date_to": None,
         "label": "Default · TP 150 poin · SL zona · skor 70 · 12 bar M5 · seluruh pita",
@@ -196,12 +198,13 @@ def _sim_panel() -> None:
     st.subheader("Simulasi copilot")
     st.caption("Angka di form ini hanya untuk monitor. Chart dan dua mode main tetap pakai logika sekarang.")
     with st.form("monitor_form"):
-        c1, c2, c3, c4, c5 = st.columns(5)
+        c1, c2, c3, c4, c5, c6 = st.columns(6)
         tp_points = c1.number_input("TP (poin)", min_value=10, max_value=2000, value=int(DEFAULT_TP_POINTS), step=10)
         sl_mode = c2.selectbox("SL", ["Zona invalid", "Poin tetap"])
         sl_points = c3.number_input("SL (poin)", min_value=10, max_value=2000, value=150, step=10)
         min_score = c4.number_input("Skor minimum", min_value=0, max_value=100, value=DEFAULT_MIN_SCORE, step=5)
         horizon = c5.number_input("Tunggu (bar M5)", min_value=1, max_value=48, value=DEFAULT_HORIZON, step=1)
+        lot = c6.number_input("Lot", min_value=0.01, max_value=100.0, value=0.01, step=0.01, format="%.2f")
         d0, d1 = _tape_dates()
         t_from, t_to, _ = st.columns([1, 1, 3])
         date_from = t_from.date_input("Dari (WIB)", value=d0, min_value=d0, max_value=d1)
@@ -214,6 +217,7 @@ def _sim_panel() -> None:
         and use_sl is None
         and int(min_score) == DEFAULT_MIN_SCORE
         and int(horizon) == DEFAULT_HORIZON
+        and float(lot) == 0.01
     )
     if run:
         if date_from > date_to:
@@ -231,6 +235,8 @@ def _sim_panel() -> None:
                     sl_points=use_sl,
                     horizon=int(horizon),
                 )
+            if float(lot) != 0.01:
+                trades = trades.assign(usd=(trades["usd"] * (float(lot) / 0.01)).round(2))
             trades = _clip_wib(trades, date_from, date_to)
         sl_txt = "zona" if use_sl is None else f"{int(sl_points)} poin"
         st.session_state.monitor_params = {
@@ -238,11 +244,12 @@ def _sim_panel() -> None:
             "sl_points": use_sl,
             "min_score": int(min_score),
             "horizon": int(horizon),
+            "lot": float(lot),
             "date_from": date_from,
             "date_to": date_to,
             "label": (
                 f"{date_from} → {date_to} WIB · TP {int(tp_points)} poin · SL {sl_txt} · "
-                f"skor {int(min_score)} · {int(horizon)} bar M5"
+                f"skor {int(min_score)} · {int(horizon)} bar M5 · lot {float(lot):.2f}"
             ),
         }
         st.session_state.monitor_trades = trades
@@ -261,7 +268,8 @@ def _sim_panel() -> None:
     d.metric("Net USD", f"{summary['net_usd']:,.2f}")
     tp_usd = points_to_price(float(applied.get("tp_points") or DEFAULT_TP_POINTS))
     st.caption(
-        f"Lot 0.01 · $1 per $1 harga · {summary['wins']} win · {summary['losses']} lose · {summary['open']} open. "
+        f"Lot {float(applied.get('lot') or 0.01):.2f} · $1 per $1 harga · {summary['wins']} win · "
+        f"{summary['losses']} lose · {summary['open']} open. "
         f"TP yang dipakai {tp_usd:.2f} harga. Satu posisi. "
         "Spread belum dipotong. Bukan janji untung."
     )
@@ -308,13 +316,16 @@ def render() -> None:
     st.title("Trading Lab")
     mode = st.radio(
         "Mode",
-        ["Adjie vs Copilot", "Adjie with Copilot", "Monitor"],
+        ["Adjie vs Copilot", "Adjie with Copilot", "Monitor", "Persona Lab"],
         horizontal=True,
         key="lab_mode",
     )
     if mode == "Monitor":
         st.caption("Monitor saja. Chart, kursor, dan dua mode main tidak berubah.")
         _sim_panel()
+        return
+    if mode == "Persona Lab":
+        render_persona_lab()
         return
     with_copilot = mode == "Adjie with Copilot"
     if with_copilot:

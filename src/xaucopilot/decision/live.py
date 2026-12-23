@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from xaucopilot.config import WIB
 from xaucopilot.db.repo import connect, get_meta, init_db, set_meta
 from xaucopilot.decision.engine_v3 import compute_decision, format_action_card_id
+from xaucopilot.lifecycle.gate import apply_lifecycle
 from xaucopilot.memory.trader_memory import memory_context
 from xaucopilot.tpie.data import load_market
 
@@ -24,6 +25,7 @@ def build_live_decision(has_open_position: bool = False, mode: str = "scalp") ->
         mem = memory_context(pnl, big)
         dec = compute_decision(frames, memory=mem, has_open_position=has_open_position, mode=mode)
         now = datetime.now(timezone.utc)
+        dec = apply_lifecycle(dec, now=now, has_open_position=has_open_position)
         wib = now.astimezone(ZoneInfo(WIB)).strftime("%Y-%m-%d %H:%M:%S WIB")
         card = format_action_card_id(dec, wib)
         payload = {

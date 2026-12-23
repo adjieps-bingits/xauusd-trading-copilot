@@ -14,6 +14,7 @@ from xaucopilot.agent.exit_engine import (
     resolve_exit_personality,
 )
 from xaucopilot.agent.journal_format import format_trade_journal
+from xaucopilot.lifecycle.gate import block_reason, note_exit, note_open
 from xaucopilot.agent.snapshot_chart import save_trade_snapshot
 from xaucopilot.db.repo import connect, get_meta, init_db, set_meta
 
@@ -43,6 +44,23 @@ def _market_character_hint() -> tuple[str | None, int | None]:
         return ch, int(ag) if ag is not None else None
     except Exception:
         return ch, None
+
+
+def _remember_exit(closed: dict, side: str, reason: str, dec: dict) -> None:
+    zone = dec.get("zone") or {}
+    if not zone.get("lo") and closed.get("zone_lo") is not None:
+        zone = {"lo": closed.get("zone_lo"), "hi": closed.get("zone_hi")}
+    note_exit(
+        side=side,
+        exit_reason=reason,
+        result_r=closed.get("result_net_r") if closed.get("result_net_r") is not None else closed.get("result_r"),
+        zone=zone,
+        price=closed.get("exit_price"),
+        mfe_r=closed.get("mfe_r"),
+        mae_r=closed.get("mae_r"),
+        duration_sec=closed.get("duration_sec"),
+        decision=dec,
+    )
 
 
 def _broker_close(open_t: dict, symbol: str, *, volume: float | None = None) -> dict[str, Any]:
@@ -443,6 +461,7 @@ def agent_step(
                         "result_net_r", "result_gross_r", "cost_usd_total", "post_category", "journal_text"
                     )}},
                 )
+                _remember_exit(closed, side, "SL_HIT", dec)
                 messages.append(
                     f"EXIT SL_HIT #{tid} R_net={closed.get('result_net_r')} [{closed.get('post_category')}]"
                 )
@@ -557,6 +576,7 @@ def agent_step(
                             message=f"TP_SCALP +{pts_now:.0f}pts R_net={closed.get('result_net_r')}",
                             payload={"points": pts_now, "personality": pers},
                         )
+                        _remember_exit(closed, side, "TP_SCALP", dec)
                         messages.append(
                             f"EXIT TP_SCALP #{tid} +{pts_now:.0f} poin "
                             f"R_net={closed.get('result_net_r')}"
@@ -566,6 +586,7 @@ def agent_step(
 
                 if open_t is not None:
                     h4 = (dec.get("h4") or {}).get("thesis")
+                    # WAIT is not a close. Lifecycle may only block the next entry.
                     flip = (
                         h4 == "UNCLEAR"
                         or action == "NO_TRADE"
@@ -605,6 +626,7 @@ def agent_step(
                             message=f"THESIS_FLATTEN R_net={closed.get('result_net_r')} cat={closed.get('post_category')}",
                             payload={"category": closed.get("post_category"), "review": closed.get("post_review_text")},
                         )
+                        _remember_exit(closed, side, "THESIS_FLATTEN", dec)
                         messages.append(
                             f"EXIT THESIS_FLATTEN #{tid} R_net={closed.get('result_net_r')} [{closed.get('post_category')}]"
                         )
@@ -645,7 +667,23 @@ def agent_step(
                 "lot": lot,
                 "reason": "; ".join((dec.get("reasons_id") or [])[:3]) or action,
             }
-            if mem.get("force_protect_wait"):
+            lc = block_reason(dec)
+            if lc:
+                # NO NEW ENTRY only. Open positions are not closed here.
+                code = lc.split(":", 1)[0].strip()
+                log_store.log_event(
+                    "LIFECYCLE_BLOCK",
+                    symbol=symbol,
+                    price=mid,
+                    action=action,
+                    setup_score=score,
+                    position_status="FLAT",
+                    message=lc,
+                    payload={"code": code, "intent": intent, "closes_position": False},
+                )
+                messages.append(f"LIFECYCLE WAIT: {lc}")
+                state = "LIFECYCLE_WAIT"
+            elif mem.get("force_protect_wait"):
                 log_store.log_event(
                     "REJECT",
                     symbol=symbol,
@@ -702,6 +740,8 @@ def agent_step(
                     messages=messages,
                 )
                 state = "OPENED" if open_t else "OPEN_FAILED"
+                if open_t:
+                    note_open(side=side, zone=dec.get("zone") or {}, trade_id=int(open_t["id"]))
         else:
             intent = {
                 "side": None,
