@@ -1,0 +1,11 @@
+{
+  "name": "XAUUSD Trading Copilot",
+  "description": "XAUUSD Time-Price Intelligence Engine & Trading Copilot (React + TypeScript + Gemini)",
+  "requestFramePermissions": [],
+  "capabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

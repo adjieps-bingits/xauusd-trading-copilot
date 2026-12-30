@@ -258,3 +258,123 @@ export interface LabCase {
   humanOutcome?: { result: "WIN" | "LOSS" | "TIMEOUT" | "SKIP"; points: number };
   copilotOutcome?: { result: "WIN" | "LOSS" | "TIMEOUT" | "SKIP"; points: number };
 }
+
+export type LiveSourceMode = "LIVE" | "CSV" | "SAMPLE";
+
+export type StrategyId =
+  | "V3_SCALP"
+  | "HARMONIC_SCALP"
+  | "INTRADAY_SWING"
+  | "CUSTOM";
+
+export type HarmonicPatternType =
+  | "Gartley"
+  | "Bat"
+  | "Butterfly"
+  | "Crab"
+  | "AB=CD";
+
+export interface HarmonicPoint {
+  label: "X" | "A" | "B" | "C" | "D";
+  time: number;
+  price: number;
+  index: number;
+}
+
+export interface HarmonicPatternResult {
+  detected: boolean;
+  timeframe: "M5" | "M15";
+  patternType?: HarmonicPatternType;
+  patternName?: string;
+  direction?: "BUY" | "SELL";
+  points?: {
+    X?: HarmonicPoint;
+    A: HarmonicPoint;
+    B: HarmonicPoint;
+    C: HarmonicPoint;
+    D: HarmonicPoint;
+  };
+  ratios?: {
+    bXa?: number | null;
+    cAb: number;
+    dXa?: number | null;
+    dBc: number;
+  };
+  przLo?: number;
+  przHi?: number;
+  entry?: number;
+  sl?: number;
+  tp1?: number;
+  tp2?: number;
+  h4Aligned?: boolean;
+  h1Aligned?: boolean;
+  confluenceScore?: number;
+  reason: string;
+}
+
+export interface CustomStrategyConfig {
+  name: string;
+  triggerTf: "M5" | "M15" | "H1";
+  mode: "SCALP" | "INTRADAY";
+  tpPoints: number;
+  slPoints: number;
+  requireH4Align: boolean;
+  useHarmonic: boolean;
+  notes: string;
+}
+
+export interface StrategyEvaluation {
+  strategyId: StrategyId;
+  strategyLabel: string;
+  mode: "SCALP" | "INTRADAY";
+  action: DecisionAction;
+  labelActionId: string;
+  bias: "BULLISH" | "BEARISH" | "NETRAL";
+  confidenceScore: number;
+  entryZone: { lo: number | null; hi: number | null };
+  entryPrice: number | null;
+  sl: number | null;
+  tp: number | null;
+  tp2?: number | null;
+  prz?: { lo: number; hi: number } | null;
+  harmonic?: HarmonicPatternResult | null;
+  reasonsId: string[];
+  planId: string[];
+  details: Record<string, string | number | boolean | null>;
+}
+
+export interface OpenPosition {
+  id: string;
+  side: "BUY" | "SELL";
+  entryPrice: number;
+  slPrice: number | null;
+  tpPrice: number | null;
+  lots: number;
+  source: "MANUAL" | "PAPER_SIM";
+  openedAtIso: string;
+  notes?: string;
+}
+
+export type PositionRecommendation =
+  | "HOLD"
+  | "AMANKAN SL KE BEP"
+  | "TAKE PARTIAL"
+  | "WASPADA REVERSAL";
+
+export interface OpenPositionAnalysis {
+  currentPrice: number | null;
+  floatingPoints: number;
+  floatingUsd: number;
+  distanceToSlPoints: number | null;
+  distanceToTpPoints: number | null;
+  recommendation: PositionRecommendation;
+  reasons: string[];
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  tsWib: string;
+}
+

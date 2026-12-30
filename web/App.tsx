@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Compass,
@@ -6,50 +6,77 @@ import {
   BookOpen,
   Sparkles,
   Settings,
-  Upload,
+  Database,
   RefreshCw,
+  Radio,
 } from "lucide-react";
 import { ActionCardTab } from "./components/ActionCardTab";
 import { MarketMapTab } from "./components/MarketMapTab";
 import { TradingLabTab } from "./components/TradingLabTab";
 import { MemoryJournalTab } from "./components/MemoryJournalTab";
 import { BroGsTab } from "./components/BroGsTab";
+import { DataManagerModal } from "./components/DataManagerModal";
 import { buildMarketMap } from "./engine/analyst";
 import {
-  buildFramesFromM5,
-  fetchTwelveDataFrames,
+  fetchLiveXauusdFromProxy,
+  formatWib,
   generateSampleFrames,
-  parseOhlcvCsv,
+  type CsvParseReport,
 } from "./engine/dataFeed";
 import { computeDecision } from "./engine/decisionV3";
 import {
   evaluateExit,
+  pointsToPrice,
   priceToPoints,
   resolveExitPersonality,
 } from "./engine/exitEngine";
+import { isStrongTrendHelper } from "./engine/lifecycleHelper";
+import { recordTradeClose, recordTradeOpen } from "./engine/lifecycle";
 import {
-  isStrongTrendHelper,
-} from "./engine/lifecycleHelper";
-import {
-  recordTradeClose,
-  recordTradeOpen,
-} from "./engine/lifecycle";
+  analyzeOpenPosition,
+  buildLiveReportMarkdown,
+  evaluateAllStrategies,
+} from "./engine/strategies";
 import type {
+  ChatMessage,
+  CustomStrategyConfig,
   Frames,
   JournalEntry,
   LabCase,
   LifecycleState,
+  LiveSourceMode,
+  OpenPosition,
   SimTrade,
+  StrategyId,
   TraderProfile,
 } from "./engine/types";
+import {
+  clearStoredDataset,
+  loadStoredDataset,
+  saveStoredDataset,
+  type StoredDataset,
+} from "./services/barStore";
+import { chatWithBroGs } from "./services/geminiService";
 import { storage, type AppSettings } from "./services/storage";
 
 type TabId = "action" | "map" | "lab" | "memory" | "brogs";
 
+function nowWibStr(): string {
+  return formatWib(Math.floor(Date.now() / 1000));
+}
+
 export const App: React.FC = () => {
   const [tab, setTab] = useState<TabId>("action");
   const [frames, setFrames] = useState<Frames>(() => generateSampleFrames());
+  const [sourceMode, setSourceMode] = useState<LiveSourceMode>("SAMPLE");
   const [sourceLabel, setSourceLabel] = useState<string>("Sample XAUUSD");
+  const [lastUpdatedWib, setLastUpdatedWib] = useState<string>(() => nowWibStr());
+  const [liveWarnings, setLiveWarnings] = useState<string[]>([]);
+
+  const [storedDataset, setStoredDataset] = useState<StoredDataset | null>(
+    null
+  );
+  const [showDataManager, setShowDataManager] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(() =>
     storage.getSettings()
   );
@@ -66,9 +93,105 @@ export const App: React.FC = () => {
   const [labCases, setLabCases] = useState<LabCase[]>(() =>
     storage.getLabCases()
   );
+  const [customConfig, setCustomConfig] = useState<CustomStrategyConfig>(() =>
+    storage.getCustomStrategy()
+  );
+  const [openPosition, setOpenPosition] = useState<OpenPosition | null>(() =>
+    storage.getOpenPosition()
+  );
+
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [chatLoading, setChatLoading] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
+
   const [showSettings, setShowSettings] = useState(false);
   const [feedError, setFeedError] = useState<string | null>(null);
   const [loadingFeed, setLoadingFeed] = useState(false);
+
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+
+  const updateSettings = useCallback((next: AppSettings) => {
+    setSettings(next);
+    storage.saveSettings(next);
+  }, []);
+
+  const handleFetchLiveProxy = useCallback(
+    async (silent = false) => {
+      const curSettings = settingsRef.current;
+      if (!silent) {
+        setLoadingFeed(true);
+        setFeedError(null);
+      }
+      try {
+        const live = await fetchLiveXauusdFromProxy(
+          curSettings.twelveDataKey,
+          curSettings.twelveDataSymbol || "XAU/USD"
+        );
+        setFrames(live.frames);
+        setSourceMode("LIVE");
+        setSourceLabel(`${live.provider} (${live.symbol})`);
+        setLastUpdatedWib(live.fetchedAtWib || nowWibStr());
+        setLiveWarnings(live.warnings || []);
+        setFeedError(null);
+        if (curSettings.dataSource !== "live") {
+          const updated = { ...curSettings, dataSource: "live" as const };
+          setSettings(updated);
+          storage.saveSettings(updated);
+        }
+      } catch (err) {
+        if (!silent) {
+          setFeedError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (!silent) {
+          setLoadingFeed(false);
+        }
+      }
+    },
+    []
+  );
+
+  // Restore persisted IndexedDB dataset or bootstrap Live XAUUSD Feed on startup
+  useEffect(() => {
+    let cancelled = false;
+    const currentSettings = storage.getSettings();
+
+    loadStoredDataset()
+      .then((saved) => {
+        if (cancelled) return;
+        if (saved) {
+          setStoredDataset(saved);
+        }
+        if (currentSettings.dataSource === "csv" && saved) {
+          setFrames(saved.frames);
+          setSourceMode("CSV");
+          setSourceLabel(saved.sourceLabel);
+          setLastUpdatedWib(formatWib(Math.floor(Date.parse(saved.savedAtIso) / 1000)));
+          return;
+        }
+        // Automatically fetch live daily & intraday feed on startup unless user explicitly picked CSV
+        handleFetchLiveProxy(true);
+      })
+      .catch(() => {
+        if (!cancelled && currentSettings.dataSource !== "csv") {
+          handleFetchLiveProxy(true);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [handleFetchLiveProxy]);
+
+  // Auto-Live Polling every 60 seconds when enabled
+  useEffect(() => {
+    if (!settings.autoPollEnabled) return;
+    const id = window.setInterval(() => {
+      handleFetchLiveProxy(true);
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, [settings.autoPollEnabled, handleFetchLiveProxy]);
 
   const openTrade = useMemo(
     () => trades.find((t) => t.status === "OPEN") || null,
@@ -106,34 +229,31 @@ export const App: React.FC = () => {
     [settings.balance, marketMap]
   );
 
-  // Auto-check Exit Engine v2 & SL when price updates
-  useEffect(() => {
-    if (!openTrade || decision.price === null) return;
-    const px = decision.price;
-    const hitSl =
-      openTrade.side === "BUY"
-        ? px <= openTrade.slPrice
-        : px >= openTrade.slPrice;
-    if (hitSl) {
-      handleCloseTrade("SL", openTrade.slPrice);
-      return;
-    }
-    const exitEval = evaluateExit(
-      openTrade.side,
-      openTrade.entryPrice,
-      px,
-      personality,
-      Boolean(openTrade.partialDone)
-    );
-    if (exitEval) {
-      handleCloseTrade(exitEval.reason, exitEval.exitPrice);
-    }
-  }, [decision.price]);
+  const strategyBundle = useMemo(
+    () =>
+      evaluateAllStrategies({
+        frames,
+        decisionV3: decision,
+        marketMap,
+        personality,
+        customConfig,
+      }),
+    [frames, decision, marketMap, personality, customConfig]
+  );
 
-  const updateSettings = (next: AppSettings) => {
-    setSettings(next);
-    storage.saveSettings(next);
-  };
+  const openPositionAnalysis = useMemo(
+    () =>
+      openPosition
+        ? analyzeOpenPosition(
+            openPosition,
+            decision.price,
+            decision,
+            marketMap,
+            strategyBundle.harmonicScan.best
+          )
+        : null,
+    [openPosition, decision, marketMap, strategyBundle.harmonicScan.best]
+  );
 
   const handleOpenTrade = (
     side: "BUY" | "SELL",
@@ -160,103 +280,337 @@ export const App: React.FC = () => {
     storage.saveLifecycle(nextLife);
   };
 
-  const handleCloseTrade = (reason: string, customExitPrice?: number) => {
-    if (!openTrade) return;
-    const exitPx = customExitPrice ?? decision.price ?? openTrade.entryPrice;
-    const dir = openTrade.side === "BUY" ? 1 : -1;
-    const netPts = priceToPoints((exitPx - openTrade.entryPrice) * dir);
-    const pnlUsd = netPts * 0.01; // ~$1 per 100 pts on 0.01 lot
+  const handleCloseTrade = useCallback(
+    (reason: string, customExitPrice?: number) => {
+      if (!openTrade) return;
+      const exitPx = customExitPrice ?? decision.price ?? openTrade.entryPrice;
+      const dir = openTrade.side === "BUY" ? 1 : -1;
+      const netPts = priceToPoints((exitPx - openTrade.entryPrice) * dir);
+      const pnlUsd = netPts * 0.01; // ~$1 per 100 pts on 0.01 lot
 
-    const nextTrades = trades.map((t) =>
-      t.id === openTrade.id
-        ? {
-            ...t,
-            status: "CLOSED" as const,
-            closedAt: new Date().toISOString(),
-            exitPrice: exitPx,
-            exitReason: reason,
-            netPoints: netPts,
-            pnlUsd,
-          }
-        : t
-    );
-    const nextLife = recordTradeClose(lifecycle, {
-      reason,
-      pnlUsd,
-      oppId: openTrade.opportunityId,
-      zoneLo: decision.zone.lo,
-      zoneHi: decision.zone.hi,
-      strongTrend: isStrongTrendHelper(marketMap),
-    });
+      const nextTrades = trades.map((t) =>
+        t.id === openTrade.id
+          ? {
+              ...t,
+              status: "CLOSED" as const,
+              closedAt: new Date().toISOString(),
+              exitPrice: exitPx,
+              exitReason: reason,
+              netPoints: netPts,
+              pnlUsd,
+            }
+          : t
+      );
+      const nextLife = recordTradeClose(lifecycle, {
+        reason,
+        pnlUsd,
+        oppId: openTrade.opportunityId,
+        zoneLo: decision.zone.lo,
+        zoneHi: decision.zone.hi,
+        strongTrend: isStrongTrendHelper(marketMap),
+      });
 
-    setTrades(nextTrades);
-    setLifecycle(nextLife);
-    storage.saveTrades(nextTrades);
-    storage.saveLifecycle(nextLife);
-  };
+      setTrades(nextTrades);
+      setLifecycle(nextLife);
+      storage.saveTrades(nextTrades);
+      storage.saveLifecycle(nextLife);
+    },
+    [openTrade, decision, trades, lifecycle, marketMap]
+  );
 
-  const handleCsvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setFeedError(null);
-    try {
-      const text = await file.text();
-      const bars = parseOhlcvCsv(text);
-      setFrames(buildFramesFromM5(bars));
-      setSourceLabel(`CSV: ${file.name} (${bars.length} bars)`);
-    } catch (err) {
-      setFeedError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleRefreshTwelveData = async () => {
-    if (!settings.twelveDataKey) {
-      setFeedError("Isi TwelveData API Key dulu di Settings.");
+  // Auto-check Exit Engine v2 & SL when price updates
+  useEffect(() => {
+    if (!openTrade || decision.price === null) return;
+    const px = decision.price;
+    const hitSl =
+      openTrade.side === "BUY"
+        ? px <= openTrade.slPrice
+        : px >= openTrade.slPrice;
+    if (hitSl) {
+      handleCloseTrade("SL", openTrade.slPrice);
       return;
     }
-    setLoadingFeed(true);
+    const exitEval = evaluateExit(
+      openTrade.side,
+      openTrade.entryPrice,
+      px,
+      personality,
+      Boolean(openTrade.partialDone)
+    );
+    if (exitEval) {
+      handleCloseTrade(exitEval.reason, exitEval.exitPrice);
+    }
+  }, [decision.price, openTrade, personality, handleCloseTrade]);
+
+  const handleApplyParsedDataset = async (
+    report: CsvParseReport,
+    fileName: string
+  ) => {
     setFeedError(null);
-    try {
-      const live = await fetchTwelveDataFrames(
-        settings.twelveDataKey,
-        settings.twelveDataSymbol || "XAU/USD"
-      );
-      setFrames(live);
-      setSourceLabel(
-        `TwelveData Live (${new Date().toLocaleTimeString("id-ID")})`
-      );
-    } catch (err) {
-      setFeedError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoadingFeed(false);
+    setLiveWarnings([]);
+    const label = `CSV (${report.detectedTf}): ${fileName} (${report.validCount.toLocaleString("id-ID")} bars)`;
+    const record: StoredDataset = {
+      id: "active_dataset",
+      sourceLabel: label,
+      fileName,
+      detectedTf: report.detectedTf,
+      barCount: report.validCount,
+      m15Count: report.frames.M15?.length ?? 0,
+      h1Count: report.frames.H1?.length ?? 0,
+      h4Count: report.h4Count,
+      startWib: report.startWib,
+      endWib: report.endWib,
+      savedAtIso: new Date().toISOString(),
+      frames: report.frames,
+    };
+    await saveStoredDataset(record);
+    setStoredDataset(record);
+    setFrames(report.frames);
+    setSourceMode("CSV");
+    setSourceLabel(label);
+    setLastUpdatedWib(nowWibStr());
+    updateSettings({ ...settings, dataSource: "csv", autoPollEnabled: false });
+  };
+
+  const handleLoadStoredDataset = () => {
+    if (!storedDataset) return;
+    setFeedError(null);
+    setLiveWarnings([]);
+    setFrames(storedDataset.frames);
+    setSourceMode("CSV");
+    setSourceLabel(storedDataset.sourceLabel);
+    setLastUpdatedWib(
+      formatWib(Math.floor(Date.parse(storedDataset.savedAtIso) / 1000))
+    );
+    updateSettings({ ...settings, dataSource: "csv", autoPollEnabled: false });
+  };
+
+  const handleResetToSample = () => {
+    setFeedError(null);
+    setLiveWarnings([]);
+    setFrames(generateSampleFrames());
+    setSourceMode("SAMPLE");
+    setSourceLabel("Sample XAUUSD");
+    setLastUpdatedWib(nowWibStr());
+    updateSettings({
+      ...settings,
+      dataSource: "sample",
+      autoPollEnabled: false,
+    });
+  };
+
+  const handleClearStoredDataset = async () => {
+    await clearStoredDataset();
+    setStoredDataset(null);
+    if (settings.dataSource === "csv") {
+      setFrames(generateSampleFrames());
+      setSourceMode("SAMPLE");
+      setSourceLabel("Sample XAUUSD");
+      setLastUpdatedWib(nowWibStr());
+      updateSettings({
+        ...settings,
+        dataSource: "sample",
+        autoPollEnabled: false,
+      });
     }
   };
+
+  const handleToggleAutoPoll = () => {
+    const nextEnabled = !settings.autoPollEnabled;
+    updateSettings({
+      ...settings,
+      autoPollEnabled: nextEnabled,
+      dataSource: nextEnabled ? "live" : settings.dataSource,
+    });
+    if (nextEnabled) {
+      handleFetchLiveProxy(false);
+    }
+  };
+
+  const handleSelectStrategy = (id: StrategyId) => {
+    updateSettings({ ...settings, selectedStrategy: id });
+  };
+
+  const handleUpdateCustomConfig = (next: CustomStrategyConfig) => {
+    setCustomConfig(next);
+    storage.saveCustomStrategy(next);
+  };
+
+  const handleSaveOpenPosition = (pos: OpenPosition) => {
+    setOpenPosition(pos);
+    storage.saveOpenPosition(pos);
+  };
+
+  const handleCloseOpenPosition = () => {
+    setOpenPosition(null);
+    storage.saveOpenPosition(null);
+  };
+
+  const handleSyncPaperToOpenPosition = () => {
+    if (!openTrade) return;
+    const tp =
+      openTrade.side === "BUY"
+        ? Number((openTrade.entryPrice + pointsToPrice(openTrade.tpPoints)).toFixed(2))
+        : Number((openTrade.entryPrice - pointsToPrice(openTrade.tpPoints)).toFixed(2));
+    const synced: OpenPosition = {
+      id: `pos_sim_${openTrade.id}`,
+      side: openTrade.side,
+      entryPrice: openTrade.entryPrice,
+      slPrice: openTrade.slPrice,
+      tpPrice: tp,
+      lots: openTrade.lots,
+      source: "PAPER_SIM",
+      openedAtIso: openTrade.openedAt,
+      notes: `Synced dari Paper Simulator (${openTrade.opportunityId})`,
+    };
+    handleSaveOpenPosition(synced);
+  };
+
+  const handleSendChat = async (text: string) => {
+    const userMsg: ChatMessage = {
+      id: `msg_u_${Date.now()}`,
+      role: "user",
+      text,
+      tsWib: nowWibStr(),
+    };
+    const nextHistory = [...chatMessages, userMsg];
+    setChatMessages(nextHistory);
+    setChatLoading(true);
+    setChatError(null);
+
+    try {
+      const reply = await chatWithBroGs({
+        messages: nextHistory,
+        liveContext: {
+          sourceMode,
+          sourceLabel,
+          lastUpdatedWib,
+          frames,
+          activeStrategyId: settings.selectedStrategy,
+          evaluations: strategyBundle.evaluations,
+          harmonicBest: strategyBundle.harmonicScan.best,
+          decision,
+          marketMap,
+          openPosition,
+          openPositionAnalysis,
+          lifecycle,
+          profile,
+          recentJournal: journal,
+        },
+      });
+
+      const assistantMsg: ChatMessage = {
+        id: `msg_a_${Date.now()}`,
+        role: "assistant",
+        text: reply,
+        tsWib: nowWibStr(),
+      };
+      setChatMessages([...nextHistory, assistantMsg]);
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setChatLoading(false);
+    }
+  };
+
+  const handleCopyLiveReport = async (): Promise<boolean> => {
+    const markdown = buildLiveReportMarkdown({
+      sourceMode,
+      sourceLabel,
+      lastUpdatedWib,
+      price: decision.price,
+      activeStrategyId: settings.selectedStrategy,
+      evaluations: strategyBundle.evaluations,
+      harmonicBest: strategyBundle.harmonicScan.best,
+      marketMap,
+      lifecycle,
+      openPosition,
+      openPositionAnalysis,
+      chatMessages,
+    });
+
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(markdown);
+        return true;
+      }
+    } catch {
+      // Fallback below
+    }
+
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = markdown;
+      ta.style.position = "fixed";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const sourceBadgeClass =
+    sourceMode === "LIVE"
+      ? "source-badge source-badge-live"
+      : sourceMode === "CSV"
+        ? "source-badge source-badge-csv"
+        : "source-badge source-badge-sample";
 
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
-          <h1>XAUUSD Trading Copilot</h1>
+          <div className="brand-title-row">
+            <h1>XAUUSD Trading Copilot</h1>
+            <span className={sourceBadgeClass} data-testid="source-mode-badge">
+              {sourceMode}
+            </span>
+          </div>
           <span>
             Time–Price Intelligence · {sourceLabel} ·{" "}
-            {decision.price !== null ? `$${decision.price.toFixed(2)}` : "-"}
+            {decision.price !== null ? `$${decision.price.toFixed(2)}` : "-"} ·
+            Update: {lastUpdatedWib}
           </span>
         </div>
 
         <div className="topbar-actions">
-          <label className="btn btn-sm">
-            <Upload size={14} /> Upload M5 CSV
-            <input type="file" accept=".csv,.txt" hidden onChange={handleCsvUpload} />
-          </label>
           <button
-            className="btn btn-sm"
-            onClick={handleRefreshTwelveData}
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={() => handleFetchLiveProxy(false)}
             disabled={loadingFeed}
+            data-testid="sync-live-btn"
           >
             <RefreshCw size={14} />{" "}
-            {loadingFeed ? "Loading..." : "Sync TwelveData"}
+            {loadingFeed ? "Syncing..." : "Sync Live"}
           </button>
           <button
+            type="button"
+            className={
+              settings.autoPollEnabled
+                ? "btn btn-sm btn-auto-live-on"
+                : "btn btn-sm"
+            }
+            onClick={handleToggleAutoPoll}
+            data-testid="auto-poll-btn"
+          >
+            <Radio size={14} /> Auto-Live (60s):{" "}
+            {settings.autoPollEnabled ? "ON" : "OFF"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => setShowDataManager(true)}
+            data-testid="data-source-btn"
+          >
+            <Database size={14} /> Data Source
+          </button>
+          <button
+            type="button"
             className="btn btn-sm"
             onClick={() => setShowSettings((v) => !v)}
           >
@@ -265,17 +619,34 @@ export const App: React.FC = () => {
         </div>
       </header>
 
+      <DataManagerModal
+        open={showDataManager}
+        onClose={() => setShowDataManager(false)}
+        activeSourceLabel={sourceLabel}
+        activeFrames={frames}
+        storedDataset={storedDataset}
+        onApplyParsedDataset={handleApplyParsedDataset}
+        onLoadStoredDataset={handleLoadStoredDataset}
+        onResetToSample={handleResetToSample}
+        onClearStoredDataset={handleClearStoredDataset}
+      />
+
       {feedError && <div className="alert alert-danger">{feedError}</div>}
+      {liveWarnings.length > 0 && !feedError && (
+        <div className="alert alert-warn" style={{ fontSize: "0.8rem" }}>
+          {liveWarnings[0]}
+        </div>
+      )}
 
       {showSettings && (
         <div className="settings-drawer">
           <h3>API & Feed Settings (Disimpan di Browser LocalStorage)</h3>
           <div className="form-grid">
             <label>
-              TwelveData API Key (Opsional Live Feed)
+              TwelveData API Key (Prioritas 1 Live Feed)
               <input
                 type="password"
-                placeholder="Isi key twelvedata.com..."
+                placeholder="Isi key twelvedata.com (opsional, fallback Yahoo/GC=F aktif)..."
                 value={settings.twelveDataKey}
                 onChange={(e) =>
                   updateSettings({ ...settings, twelveDataKey: e.target.value })
@@ -283,51 +654,72 @@ export const App: React.FC = () => {
               />
             </label>
             <label>
-              Gemini API Key Fallback (Opsional jika belum set di Cloud Run)
+              Simbol TwelveData
               <input
-                type="password"
-                placeholder="AIza..."
-                value={settings.geminiKey}
+                type="text"
+                value={settings.twelveDataSymbol}
                 onChange={(e) =>
-                  updateSettings({ ...settings, geminiKey: e.target.value })
+                  updateSettings({
+                    ...settings,
+                    twelveDataSymbol: e.target.value,
+                  })
+                }
+              />
+            </label>
+            <label>
+              Saldo Akun ($ — Exit Personality)
+              <input
+                type="number"
+                min={50}
+                step={50}
+                value={settings.balance}
+                onChange={(e) =>
+                  updateSettings({
+                    ...settings,
+                    balance: Number(e.target.value) || 300,
+                  })
                 }
               />
             </label>
           </div>
           <p className="muted">
-            Jika di-deploy ke Google Cloud Run lewat AI Studio, cukup set{" "}
-            <code>GEMINI_API_KEY</code> di Environment Variable Cloud Run agar
-            aman di server.
+            Konfigurasi Gemini dikelola otomatis di server. Opsional: isi{" "}
+            <code>TWELVEDATA_API_KEY</code> di atas atau di Environment Variable server.
           </p>
         </div>
       )}
 
       <nav className="tabs">
         <button
+          type="button"
           className={tab === "action" ? "tab-btn active" : "tab-btn"}
           onClick={() => setTab("action")}
         >
           <Activity size={16} /> Kartu Aksi Live
         </button>
         <button
+          type="button"
           className={tab === "map" ? "tab-btn active" : "tab-btn"}
           onClick={() => setTab("map")}
         >
           <Compass size={16} /> Daily Market Map
         </button>
         <button
+          type="button"
           className={tab === "lab" ? "tab-btn active" : "tab-btn"}
           onClick={() => setTab("lab")}
         >
           <FlaskConical size={16} /> Trading Lab
         </button>
         <button
+          type="button"
           className={tab === "memory" ? "tab-btn active" : "tab-btn"}
           onClick={() => setTab("memory")}
         >
           <BookOpen size={16} /> Memory & Journal
         </button>
         <button
+          type="button"
           className={tab === "brogs" ? "tab-btn active" : "tab-btn"}
           onClick={() => setTab("brogs")}
         >
@@ -346,6 +738,29 @@ export const App: React.FC = () => {
             recentTrades={trades.filter((t) => t.status === "CLOSED")}
             onOpenPaperTrade={handleOpenTrade}
             onClosePaperTrade={(r) => handleCloseTrade(r)}
+            sourceMode={sourceMode}
+            sourceLabel={sourceLabel}
+            lastUpdatedWib={lastUpdatedWib}
+            selectedStrategy={settings.selectedStrategy}
+            onSelectStrategy={handleSelectStrategy}
+            evaluations={strategyBundle.evaluations}
+            harmonicScan={strategyBundle.harmonicScan}
+            customConfig={customConfig}
+            onUpdateCustomConfig={handleUpdateCustomConfig}
+            openPosition={openPosition}
+            openPositionAnalysis={openPositionAnalysis}
+            onSaveOpenPosition={handleSaveOpenPosition}
+            onCloseOpenPosition={handleCloseOpenPosition}
+            onSyncPaperToOpenPosition={handleSyncPaperToOpenPosition}
+            chatMessages={chatMessages}
+            chatLoading={chatLoading}
+            chatError={chatError}
+            onSendChat={handleSendChat}
+            onClearChat={() => {
+              setChatMessages([]);
+              setChatError(null);
+            }}
+            onCopyLiveReport={handleCopyLiveReport}
           />
         )}
         {tab === "map" && <MarketMapTab marketMap={marketMap} />}
@@ -403,17 +818,33 @@ export const App: React.FC = () => {
               setTrades(storage.getTrades());
               setJournal(storage.getJournal());
               setLabCases(storage.getLabCases());
+              setCustomConfig(storage.getCustomStrategy());
+              setOpenPosition(storage.getOpenPosition());
             }}
           />
         )}
         {tab === "brogs" && (
           <BroGsTab
+            sourceMode={sourceMode}
+            sourceLabel={sourceLabel}
+            lastUpdatedWib={lastUpdatedWib}
             decision={decision}
             marketMap={marketMap}
             lifecycle={lifecycle}
-            profile={profile}
-            journal={journal}
-            apiKey={settings.geminiKey}
+            activeStrategyId={settings.selectedStrategy}
+            evaluations={strategyBundle.evaluations}
+            harmonicBest={strategyBundle.harmonicScan.best}
+            openPosition={openPosition}
+            openPositionAnalysis={openPositionAnalysis}
+            messages={chatMessages}
+            loading={chatLoading}
+            error={chatError}
+            onSendMessage={handleSendChat}
+            onClearChat={() => {
+              setChatMessages([]);
+              setChatError(null);
+            }}
+            onCopyReport={handleCopyLiveReport}
           />
         )}
       </main>

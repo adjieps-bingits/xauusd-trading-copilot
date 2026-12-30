@@ -1,9 +1,18 @@
-import React, { useMemo, useState } from "react";
-import { Lock, Eye, RotateCcw } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { Calendar, Eye, Lock, RotateCcw } from "lucide-react";
 import { CandleChart, type ChartPriceLine } from "./CandleChart";
 import { computeDecision } from "../engine/decisionV3";
-import { buildFramesFromM5 } from "../engine/dataFeed";
+import { buildFramesFromM5, formatWib } from "../engine/dataFeed";
 import { pointsToPrice, priceToPoints } from "../engine/exitEngine";
+import {
+  clampCursorIdx,
+  computeLabBounds,
+  DEFAULT_REVEAL_BARS,
+  findNearestBarIndexForWib,
+  sliceLabWindow,
+  stepCursorBySeconds,
+  toWibDateTimeInput,
+} from "../engine/labUtils";
 import type { Bar, LabCase } from "../engine/types";
 
 interface TradingLabTabProps {
@@ -12,7 +21,7 @@ interface TradingLabTabProps {
   onSaveCase: (c: LabCase) => void;
 }
 
-const REVEAL_BARS = 24;
+const REVEAL_BARS = DEFAULT_REVEAL_BARS;
 
 function scorePlanOutcome(
   side: "BUY" | "SELL" | "WAIT",
@@ -45,31 +54,80 @@ export const TradingLabTab: React.FC<TradingLabTabProps> = ({
   labCases,
   onSaveCase,
 }) => {
-  const minIdx = Math.min(350, Math.max(50, Math.floor(m5Bars.length * 0.5)));
-  const maxIdx = Math.max(minIdx, m5Bars.length - REVEAL_BARS - 1);
+  const { minIdx, maxIdx } = useMemo(
+    () => computeLabBounds(m5Bars.length, REVEAL_BARS),
+    [m5Bars.length]
+  );
 
-  const [cursorIdx, setCursorIdx] = useState<number>(
+  const [cursorIdx, setCursorIdx] = useState<number>(() =>
     Math.max(minIdx, Math.floor((minIdx + maxIdx) / 2))
   );
+  const [jumpWibInput, setJumpWibInput] = useState<string>("");
+  const [jumpNote, setJumpNote] = useState<string | null>(null);
   const [humanSide, setHumanSide] = useState<"BUY" | "SELL" | "WAIT">("WAIT");
   const [confidence, setConfidence] = useState<number>(3);
   const [reason, setReason] = useState<string>("");
   const [lockedCase, setLockedCase] = useState<LabCase | null>(null);
   const [revealed, setRevealed] = useState<boolean>(false);
 
-  const asOfM5 = useMemo(
-    () => m5Bars.slice(0, cursorIdx + 1),
-    [m5Bars, cursorIdx]
+  // Re-center / clamp cursor when dataset changes
+  useEffect(() => {
+    if (lockedCase) return;
+    const mid = Math.max(minIdx, Math.floor((minIdx + maxIdx) / 2));
+    setCursorIdx((prev) => {
+      if (m5Bars.length === 0) return 0;
+      if (prev < minIdx || prev > maxIdx) return mid;
+      return prev;
+    });
+  }, [m5Bars, minIdx, maxIdx, lockedCase]);
+
+  const safeCursor = useMemo(
+    () => clampCursorIdx(cursorIdx, minIdx, maxIdx),
+    [cursorIdx, minIdx, maxIdx]
   );
-  const futureM5 = useMemo(
-    () => m5Bars.slice(cursorIdx + 1, cursorIdx + 1 + REVEAL_BARS),
-    [m5Bars, cursorIdx]
+
+  const { asOfBars: asOfM5, futureBars: futureM5 } = useMemo(
+    () => sliceLabWindow(m5Bars, safeCursor, REVEAL_BARS),
+    [m5Bars, safeCursor]
   );
-  const asOfFrames = useMemo(() => buildFramesFromM5(asOfM5), [asOfM5]);
+
   const currentBar = asOfM5[asOfM5.length - 1];
+
+  useEffect(() => {
+    if (currentBar) {
+      setJumpWibInput(toWibDateTimeInput(currentBar.time));
+    }
+  }, [currentBar?.time]);
+
+  const minWibStr = m5Bars[minIdx] ? formatWib(m5Bars[minIdx].time) : "—";
+  const maxWibStr = m5Bars[maxIdx] ? formatWib(m5Bars[maxIdx].time) : "—";
+
+  const handleJumpWib = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (lockedCase) return;
+    const idx = findNearestBarIndexForWib(m5Bars, jumpWibInput, minIdx, maxIdx);
+    if (idx === null) {
+      setJumpNote("Format tanggal/jam WIB tidak valid.");
+      return;
+    }
+    setCursorIdx(idx);
+    setJumpNote(
+      `Melompat ke bar #${idx + 1} (${formatWib(m5Bars[idx].time)}).`
+    );
+  };
+
+  const handleStep = (deltaSec: number) => {
+    if (lockedCase) return;
+    setJumpNote(null);
+    setCursorIdx((prev) =>
+      stepCursorBySeconds(m5Bars, prev, deltaSec, minIdx, maxIdx)
+    );
+  };
 
   const handleLock = () => {
     if (!currentBar) return;
+    // Compute full MTF frames only at Lock time so slider scrubbing stays instant even at 10,000+ bars
+    const asOfFrames = buildFramesFromM5(asOfM5);
     const copilotDecision = computeDecision(asOfFrames, {}, false, "scalp");
     const entry = currentBar.close;
     const sl =
@@ -146,31 +204,52 @@ export const TradingLabTab: React.FC<TradingLabTabProps> = ({
     setReason("");
   };
 
-  const visibleBars = revealed
-    ? [...asOfM5.slice(-160), ...futureM5]
-    : asOfM5.slice(-180);
+  // Strict No-Peek: futureM5 is appended ONLY when revealed === true
+  const visibleBars = useMemo(
+    () =>
+      revealed
+        ? [...asOfM5.slice(-160), ...futureM5]
+        : asOfM5.slice(-180),
+    [asOfM5, futureM5, revealed]
+  );
 
-  const lines: ChartPriceLine[] = [];
-  if (lockedCase?.humanEntry) {
-    lines.push({
-      price: lockedCase.humanEntry,
-      color: "#f59e0b",
-      title: "Human Entry",
-    });
-  }
-  if (lockedCase?.humanTp) {
-    lines.push({
-      price: lockedCase.humanTp,
-      color: "#10b981",
-      title: "Human TP +150p",
-    });
-  }
-  if (lockedCase?.humanSl) {
-    lines.push({
-      price: lockedCase.humanSl,
-      color: "#ef4444",
-      title: "Human SL",
-    });
+  const lines: ChartPriceLine[] = useMemo(() => {
+    const out: ChartPriceLine[] = [];
+    if (lockedCase?.humanEntry) {
+      out.push({
+        price: lockedCase.humanEntry,
+        color: "#f59e0b",
+        title: "Human Entry",
+      });
+    }
+    if (lockedCase?.humanTp) {
+      out.push({
+        price: lockedCase.humanTp,
+        color: "#10b981",
+        title: "Human TP +150p",
+      });
+    }
+    if (lockedCase?.humanSl) {
+      out.push({
+        price: lockedCase.humanSl,
+        color: "#ef4444",
+        title: "Human SL",
+      });
+    }
+    return out;
+  }, [lockedCase]);
+
+  if (m5Bars.length < 40) {
+    return (
+      <div className="card">
+        <h3>Trading Lab — Data M5 Belum Cukup</h3>
+        <p className="muted">
+          Dataset saat ini memiliki {m5Bars.length} bar M5. Upload data M1 atau
+          M5 minimal 40 bar melalui tombol <strong>Data Source</strong> untuk
+          menjalankan No-Peek Replay.
+        </p>
+      </div>
+    );
   }
 
   return (
@@ -178,28 +257,113 @@ export const TradingLabTab: React.FC<TradingLabTabProps> = ({
       <div className="card">
         <div className="card-header">
           <div>
-            <span className="muted">TRADING LAB — NO-PEEK M5 REPLAY</span>
+            <span className="muted">
+              TRADING LAB — NO-PEEK M5 REPLAY ({m5Bars.length.toLocaleString("id-ID")} BARS)
+            </span>
             <h3>
               As-Of Price: {currentBar ? currentBar.close.toFixed(2) : "—"} (
-              {currentBar
-                ? new Date(currentBar.time * 1000).toLocaleString("sv-SE", {
-                    timeZone: "Asia/Jakarta",
-                  }) + " WIB"
-                : ""}
-              )
+              {currentBar ? formatWib(currentBar.time) : ""})
             </h3>
-          </div>
-          <div className="lab-controls">
-            <input
-              type="range"
-              min={minIdx}
-              max={maxIdx}
-              value={cursorIdx}
-              disabled={Boolean(lockedCase)}
-              onChange={(e) => setCursorIdx(Number(e.target.value))}
-            />
+            <span className="muted">
+              Bar #{safeCursor + 1} / {m5Bars.length} · Jendela Replay:{" "}
+              {minWibStr} → {maxWibStr}
+            </span>
           </div>
         </div>
+
+        <div className="lab-nav-bar">
+          <div className="lab-slider-wrap">
+            <label>
+              Cursor Replay (No-Peek)
+              <input
+                type="range"
+                aria-label="Cursor Replay M5"
+                min={minIdx}
+                max={maxIdx}
+                value={safeCursor}
+                disabled={Boolean(lockedCase)}
+                onChange={(e) => {
+                  setJumpNote(null);
+                  setCursorIdx(Number(e.target.value));
+                }}
+              />
+            </label>
+          </div>
+
+          <form className="lab-jump-form" onSubmit={handleJumpWib}>
+            <label>
+              Lompat Tanggal & Jam (WIB)
+              <input
+                type="datetime-local"
+                aria-label="Tanggal dan Jam WIB"
+                value={jumpWibInput}
+                disabled={Boolean(lockedCase)}
+                onChange={(e) => setJumpWibInput(e.target.value)}
+              />
+            </label>
+            <button
+              type="submit"
+              className="btn btn-sm btn-primary"
+              disabled={Boolean(lockedCase)}
+            >
+              <Calendar size={14} /> Lompat (WIB)
+            </button>
+          </form>
+        </div>
+
+        <div className="btn-row" style={{ marginBottom: 12 }}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={Boolean(lockedCase)}
+            onClick={() => handleStep(-86400)}
+          >
+            -1 Hari
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={Boolean(lockedCase)}
+            onClick={() => handleStep(-3600)}
+          >
+            -1 Jam
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={Boolean(lockedCase)}
+            onClick={() => handleStep(-300)}
+          >
+            -1 Bar
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={Boolean(lockedCase)}
+            onClick={() => handleStep(300)}
+          >
+            +1 Bar
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={Boolean(lockedCase)}
+            onClick={() => handleStep(3600)}
+          >
+            +1 Jam
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={Boolean(lockedCase)}
+            onClick={() => handleStep(86400)}
+          >
+            +1 Hari
+          </button>
+        </div>
+
+        {jumpNote && <p className="muted" style={{ margin: "0 0 8px" }}>{jumpNote}</p>}
+
         <CandleChart bars={visibleBars} priceLines={lines} height={360} />
       </div>
 

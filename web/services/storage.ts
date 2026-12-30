@@ -1,21 +1,26 @@
 import { createInitialLifecycle } from "../engine/lifecycle";
+import { DEFAULT_CUSTOM_STRATEGY } from "../engine/strategies";
 import { DEFAULT_TRADER_PROFILE } from "../engine/tpie";
 import type {
+  CustomStrategyConfig,
   JournalEntry,
   LabCase,
   LifecycleState,
+  OpenPosition,
   SimTrade,
+  StrategyId,
   TraderProfile,
 } from "../engine/types";
 
 export interface AppSettings {
-  dataSource: "sample" | "csv" | "twelvedata";
+  dataSource: "sample" | "csv" | "twelvedata" | "live";
   twelveDataKey: string;
   twelveDataSymbol: string;
-  geminiKey: string;
   balance: number;
   sessionPnlPct: number;
   bigWinFlag: boolean;
+  selectedStrategy: StrategyId;
+  autoPollEnabled: boolean;
 }
 
 const KEYS = {
@@ -25,16 +30,19 @@ const KEYS = {
   trades: "xaucopilot_trades_v1",
   journal: "xaucopilot_journal_v1",
   labCases: "xaucopilot_lab_cases_v1",
+  customStrategy: "xaucopilot_custom_strategy_v1",
+  openPosition: "xaucopilot_open_position_v1",
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
   dataSource: "sample",
   twelveDataKey: "",
   twelveDataSymbol: "XAU/USD",
-  geminiKey: "",
   balance: 300,
   sessionPnlPct: 0,
   bigWinFlag: false,
+  selectedStrategy: "V3_SCALP",
+  autoPollEnabled: false,
 };
 
 function readJson<T>(key: string, fallback: T): T {
@@ -79,6 +87,18 @@ export const storage = {
   getLabCases: (): LabCase[] => readJson<LabCase[]>(KEYS.labCases, []),
   saveLabCases: (c: LabCase[]) => writeJson(KEYS.labCases, c),
 
+  getCustomStrategy: (): CustomStrategyConfig => ({
+    ...DEFAULT_CUSTOM_STRATEGY,
+    ...readJson<Partial<CustomStrategyConfig>>(KEYS.customStrategy, {}),
+  }),
+  saveCustomStrategy: (c: CustomStrategyConfig) =>
+    writeJson(KEYS.customStrategy, c),
+
+  getOpenPosition: (): OpenPosition | null =>
+    readJson<OpenPosition | null>(KEYS.openPosition, null),
+  saveOpenPosition: (p: OpenPosition | null) =>
+    writeJson(KEYS.openPosition, p),
+
   exportAllJson: (): string =>
     JSON.stringify(
       {
@@ -89,6 +109,8 @@ export const storage = {
         trades: storage.getTrades(),
         journal: storage.getJournal(),
         labCases: storage.getLabCases(),
+        customStrategy: storage.getCustomStrategy(),
+        openPosition: storage.getOpenPosition(),
       },
       null,
       2
@@ -102,5 +124,9 @@ export const storage = {
     if (Array.isArray(parsed.trades)) storage.saveTrades(parsed.trades);
     if (Array.isArray(parsed.journal)) storage.saveJournal(parsed.journal);
     if (Array.isArray(parsed.labCases)) storage.saveLabCases(parsed.labCases);
+    if (parsed.customStrategy) storage.saveCustomStrategy(parsed.customStrategy);
+    if (parsed.openPosition !== undefined) {
+      storage.saveOpenPosition(parsed.openPosition);
+    }
   },
 };

@@ -5,8 +5,9 @@
   "type": "module",
   "description": "XAUUSD Time-Price Intelligence Engine & Trading Copilot (React + TypeScript + Gemini)",
   "scripts": {
-    "dev": "vite",
+    "dev": "node server.js",
     "build": "tsc && vite build",
+    "lint": "tsc --noEmit",
     "preview": "vite preview",
     "start": "node server.js"
   },

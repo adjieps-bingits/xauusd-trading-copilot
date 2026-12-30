@@ -16,5 +16,6 @@
     "noUnusedParameters": false,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["web"]
+  "include": ["web"],
+  "exclude": ["web/**/*.test.ts"]
 }

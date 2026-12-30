@@ -1,129 +1,122 @@
-import React, { useState } from "react";
-import { Sparkles, Send } from "lucide-react";
-import { askBroGs } from "../services/geminiService";
+import React from "react";
+import { LiveChatbotPanel } from "./LiveChatbotPanel";
 import type {
+  ChatMessage,
   DecisionResult,
-  JournalEntry,
+  HarmonicPatternResult,
   LifecycleState,
+  LiveSourceMode,
   MarketMapResult,
-  TraderProfile,
+  OpenPosition,
+  OpenPositionAnalysis,
+  StrategyEvaluation,
+  StrategyId,
 } from "../engine/types";
 
 interface BroGsTabProps {
+  sourceMode: LiveSourceMode;
+  sourceLabel: string;
+  lastUpdatedWib: string;
   decision: DecisionResult;
   marketMap: MarketMapResult;
   lifecycle: LifecycleState;
-  profile: TraderProfile;
-  journal: JournalEntry[];
-  apiKey: string;
+  activeStrategyId: StrategyId;
+  evaluations: Record<StrategyId, StrategyEvaluation>;
+  harmonicBest: HarmonicPatternResult;
+  openPosition: OpenPosition | null;
+  openPositionAnalysis: OpenPositionAnalysis | null;
+  messages: ChatMessage[];
+  loading: boolean;
+  error: string | null;
+  onSendMessage: (text: string) => void;
+  onClearChat: () => void;
+  onCopyReport: () => Promise<boolean>;
 }
 
 export const BroGsTab: React.FC<BroGsTabProps> = ({
+  sourceMode,
+  sourceLabel,
+  lastUpdatedWib,
   decision,
   marketMap,
   lifecycle,
-  profile,
-  journal,
-  apiKey,
+  activeStrategyId,
+  evaluations,
+  harmonicBest,
+  openPosition,
+  openPositionAnalysis,
+  messages,
+  loading,
+  error,
+  onSendMessage,
+  onClearChat,
+  onCopyReport,
 }) => {
-  const [question, setQuestion] = useState("");
-  const [reply, setReply] = useState<string>("");
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const runPrompt = async (promptText: string) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const answer = await askBroGs({
-        userQuestion: promptText,
-        decision,
-        marketMap,
-        lifecycle,
-        profile,
-        recentJournal: journal,
-        apiKey,
-      });
-      setReply(answer);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  };
+  const activeEval = evaluations[activeStrategyId];
 
   return (
     <div className="grid-layout">
       <div className="card">
         <div className="card-header">
           <div>
-            <span className="muted">GEMINI AI PARTNER (BRO GS)</span>
-            <h2>Morning Brief & Setup Reviewer</h2>
+            <span className="muted">LIVE CONTEXT YANG TERHUBUNG KE BRO GS</span>
+            <h2 style={{ margin: "4px 0 0" }}>
+              Ringkasan Konteks Sesi [{sourceMode}]
+            </h2>
           </div>
-          <Sparkles size={24} className="text-amber" />
+          <span className="muted">{lastUpdatedWib}</span>
         </div>
-        <p className="muted">
-          Bro GS membaca langsung konteks H4/H1/M15/M5, Market Character,
-          Lifecycle Gate, dan Trader Memory tanpa mengarang indikator baru.
-        </p>
-
-        <div className="btn-row">
-          <button
-            className="btn btn-primary"
-            disabled={loading}
-            onClick={() =>
-              runPrompt(
-                "Buatkan Morning / Session Briefing singkat berdasarkan kondisi XAUUSD saat ini, skenario A/B, dan peringatan risiko utama."
-              )
-            }
-          >
-            Morning Briefing
-          </button>
-          <button
-            className="btn"
-            disabled={loading}
-            onClick={() =>
-              runPrompt(
-                "Review apakah setup saat ini layak entry atau wajib WAIT. Jelaskan dari sisi skor, zona, dan lifecycle gate."
-              )
-            }
-          >
-            Audit Setup Sekarang
-          </button>
-          <button
-            className="btn"
-            disabled={loading}
-            onClick={() =>
-              runPrompt(
-                "Evaluasi pola disiplin saya dari Trader Memory & Journal terakhir. Apa jebakan psikologi yang harus saya hindari hari ini?"
-              )
-            }
-          >
-            Audit Psikologi & Journal
-          </button>
+        <div className="metrics-row">
+          <div className="metric">
+            <span className="metric-label">Sumber & Harga</span>
+            <span className="metric-val">
+              {decision.price !== null ? `$${decision.price.toFixed(2)}` : "—"}
+            </span>
+            <span className="muted" style={{ fontSize: "0.75rem" }}>
+              {sourceLabel}
+            </span>
+          </div>
+          <div className="metric">
+            <span className="metric-label">Strategi Aktif</span>
+            <span className="metric-val">{activeEval.strategyId}</span>
+            <span className="muted" style={{ fontSize: "0.75rem" }}>
+              {activeEval.action} ({activeEval.confidenceScore}/100)
+            </span>
+          </div>
+          <div className="metric">
+            <span className="metric-label">Harmonic Scanner</span>
+            <span className="metric-val">
+              {harmonicBest.detected ? harmonicBest.patternName : "Tidak ada"}
+            </span>
+            <span className="muted" style={{ fontSize: "0.75rem" }}>
+              {harmonicBest.detected
+                ? `PRZ ${harmonicBest.przLo?.toFixed(2)}–${harmonicBest.przHi?.toFixed(2)}`
+                : "M5/M15 scan aktif"}
+            </span>
+          </div>
+          <div className="metric">
+            <span className="metric-label">Open Position & Gate</span>
+            <span className="metric-val">
+              {openPosition
+                ? `${openPosition.side} (${openPositionAnalysis?.floatingPoints ?? 0}p)`
+                : "FLAT"}
+            </span>
+            <span className="muted" style={{ fontSize: "0.75rem" }}>
+              {marketMap.character.label} · {lifecycle.opensToday}/6 opens
+            </span>
+          </div>
         </div>
-
-        <form
-          className="chat-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (question.trim()) runPrompt(question.trim());
-          }}
-        >
-          <input
-            type="text"
-            placeholder="Tanya Bro GS soal struktur harga, zona invalidasi, atau disiplin..."
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-          />
-          <button className="btn btn-primary" type="submit" disabled={loading}>
-            <Send size={14} /> {loading ? "Mikir..." : "Tanya"}
-          </button>
-        </form>
-
-        {error && <div className="alert alert-danger">{error}</div>}
-        {reply && <pre className="ai-reply">{reply}</pre>}
       </div>
+
+      <LiveChatbotPanel
+        messages={messages}
+        loading={loading}
+        error={error}
+        onSendMessage={onSendMessage}
+        onClearChat={onClearChat}
+        onCopyReport={onCopyReport}
+        compact={false}
+      />
     </div>
   );
 };
